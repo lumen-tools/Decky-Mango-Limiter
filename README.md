@@ -24,8 +24,8 @@ change a setting, so no restart is needed after the first one.
 MangoHud is **not** bundled: the plugin uses the MangoHud Vulkan layer installed on the system and says
 so when none is found. Vulkan games (and Proton games through DXVK / VKD3D-Proton) get MangoHud's
 Vulkan layer. Games that draw with OpenGL are found automatically on their first start with the limit
-and from then on start through MangoHud's own `mangohud` command (one more restart); a game it still
-cannot join is shown as such.
+and start through MangoHud's own `mangohud` command from their next start; a game it still cannot
+join is shown as such.
 
 ## Turn off other limiters
 

@@ -832,6 +832,14 @@ class Plugin:
             decky.logger.info("gamescope set: %s", ", ".join(done))
         return done
 
+    async def graphics(self, appid: str) -> dict:
+        """What the running game draws with (from the libraries its processes mapped)."""
+        appid = valid_appid(appid)
+        pids = await self._run(game_processes, appid)
+        gl, vk = await self._run(graphics_apis, pids) if pids else (False, False)
+        return {"running": bool(pids), "opengl": gl, "vulkan": vk,
+                "mangohud_command": bool(await self._run(mangohud_command))}
+
     async def set_gl(self, appid: str, name: str, on: bool) -> dict:
         """The game draws with OpenGL: its launch option gets MangoHud's command (or no longer)."""
         appid = valid_appid(appid)

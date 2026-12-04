@@ -72,6 +72,31 @@ const attachedGames = callable<[], Record<string, string>>("attached_games");
 const getLive = callable<[appid: string], Live>("get_live");
 const pluginsRunning = callable<[], string[]>("plugins_running");
 const setGl = callable<[appid: string, name: string, on: boolean], Game>("set_gl");
+const graphics = callable<[appid: string], { running: boolean; opengl: boolean; vulkan: boolean; mangohud_command: boolean }>(
+  "graphics",
+);
+
+// The first start of a game, before its launch option exists: watches what it draws with (up to
+// 30 s), so an OpenGL game gets MangoHud's command right away and needs only one restart.
+async function detectOpenGL(appid: string, name: string): Promise<void> {
+  for (let i = 0; i < 10; i++) {
+    let gr;
+    try {
+      gr = await graphics(appid);
+    } catch {
+      return;
+    }
+    if (!gr.running || gr.vulkan) return;
+    if (gr.opengl) {
+      if (gr.mangohud_command) {
+        await setGl(appid, name, true);
+        log(`Game ${appid} draws with OpenGL: its launch option gets MangoHud's command`);
+      }
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}
 const getSteamAuto = callable<[], boolean>("get_steam_auto");
 const setSteamAuto = callable<[on: boolean], boolean>("set_steam_auto");
 const backendLog = callable<[message: string], void>("log");
@@ -188,14 +213,21 @@ async function applyLaunchOptions(appid: string, name: string, part: string, on:
 // A game that should be limited gets the launch option (MangoHud loads only at game start). Steam's
 // launch options are checked, not only the plugin's list: they may have been edited meanwhile.
 async function ensureAttached(appid: string, name: string): Promise<Game | null> {
-  const g = await getGame(appid, name);
+  let g = await getGame(appid, name);
   if (!g.enabled) return g;
   const live = await getLive(appid);
   if (live.anti_cheat && !live.anti_cheat_ok) return g;
-  const opts = await readLaunchOptions(appid, isShortcut(appid));
+  let opts = await readLaunchOptions(appid, isShortcut(appid));
   if (hasPart(opts, g)) {
     if (!g.attached) await setAttached(appid, name, true);
     return await getGame(appid, name);
+  }
+  // not set up yet and running: first see whether it draws with OpenGL
+  if (!opts.includes(g.part) && !g.gl) {
+    await detectOpenGL(appid, name);
+    g = await getGame(appid, name);
+    opts = await readLaunchOptions(appid, isShortcut(appid));
+    if (hasPart(opts, g)) return g;
   }
   if (await applyLaunchOptions(appid, name, g.part, true, g.gl)) return await getGame(appid, name);
   return g;
