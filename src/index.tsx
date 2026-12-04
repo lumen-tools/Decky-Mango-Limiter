@@ -350,6 +350,22 @@ let lastSent = 0;
 let pendingLimit = 0;
 let waitLogged = "";
 
+// Steam reports its state only when something changes: an update that changes nothing makes it
+// report now (at most every 3 s). Built with Steam's own request, with an empty settings delta.
+let lastAsk = 0;
+let lastStateLine = "";
+function askSteamState() {
+  if (Date.now() - lastAsk < 3000) return;
+  lastAsk = Date.now();
+  try {
+    const req = perfStore()?.CreateSettingsUpdateRequest?.("0");
+    const msg = typeof req?.serializeBase64String === "function" ? req.serializeBase64String() : null;
+    if (msg) perfApi()?.UpdateSettings?.(msg);
+  } catch (e) {
+    log(`Asking Steam for its state failed: ${e}`);
+  }
+}
+
 // Steam's game id of a running app: the app id for Steam games, a 64-bit id for non-Steam shortcuts.
 function isRunningGame(gameId: string, appid: string): boolean {
   if (!gameId || gameId === "0") return false;
@@ -501,6 +517,7 @@ async function syncSteam() {
       waitLogged = app.appid;
       log(`Waiting for Steam's state of game ${app.appid} (it reports game ${perfState?.currentGameId || "none"})`);
     }
+    askSteamState();
     return;
   }
   const profile = perfState.profileGameId && perfState.profileGameId !== "0" ? perfState.profileGameId : perfState.currentGameId;
@@ -549,9 +566,14 @@ function startSteamSync(rates: number[]) {
         try {
           const s = readState(data);
           if (s) {
+            const line = `game ${s.currentGameId} profile ${s.profileGameId} limit ${s.fpsLimitEnabled ? "on" : "off"} ${s.hz} Hz`;
+            if (line !== lastStateLine) {
+              lastStateLine = line;
+              log(`Steam reports: ${line}`);
+            }
             perfState = s;
             notifyPerf();
-            if (lastApplied) syncSteam().catch(() => {});
+            syncSteam().catch(() => {});
           }
         } catch (e) {
           log(`Reading Steam's state failed: ${e}`);
