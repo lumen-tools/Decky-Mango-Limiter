@@ -532,7 +532,11 @@ async function syncSteam() {
   const key = `${app.appid}|${profile}|${t.limit}|${hz}`;
   // gamescope (what really reaches the screen) follows Steam's settings only sometimes: checked on
   // every round (every 2 s while a game is limited) and set directly where it differs
-  if (Date.now() - pendingSince >= 1500) enforceGamescope(hz).catch(() => {});
+  if (Date.now() - pendingSince >= 1500) {
+    const changed = fitClientSettings(hz);
+    if (changed.length) log(`Steam's quick menu settings: ${changed.join(", ")}`);
+    enforceGamescope(hz).catch(() => {});
+  }
   // Sent once per game, profile, limit and refresh rate, and again whenever Steam's frame limit is
   // turned on or the refresh rate changed in Steam (at most every 5 s, in case Steam refuses).
   const drift =
@@ -602,6 +606,61 @@ async function syncSteam() {
 }
 
 let lastStateRaw: ArrayBuffer | null = null;
+
+// Steam's quick menu (… → Performance) on current SteamOS works from Steam client settings, not
+// from the performance settings above: "Disable Frame Limit" is gamescope_disable_framelimit and,
+// with it on, "Refresh Rate" is gamescope_display_refresh_rate (Steam passes both on to gamescope).
+// Source: Steam's settings store (CMsgClientSettings, written through SteamClient.Settings.SetSetting).
+let settingsStoreCache: any = null;
+const settingsClassCache = new Map<string, any>();
+
+function clientSettings(): any {
+  try {
+    settingsStoreCache ??= findModuleExport((e: any) => e?.clientSettings !== undefined && typeof e?.IsDeferred === "function");
+    return settingsStoreCache?.clientSettings ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeClientSetting(name: string, value: boolean | number): boolean {
+  try {
+    if (!settingsClassCache.has(name))
+      settingsClassCache.set(
+        name,
+        findModuleExport((e: any) => typeof e?.fromObject === "function" && typeof e?.prototype?.[`set_${name}`] === "function"),
+      );
+    const Cls = settingsClassCache.get(name);
+    if (!Cls) {
+      log(`Steam's settings message has no ${name}`);
+      return false;
+    }
+    const msg = Cls.fromObject({ [name]: value });
+    const b64 =
+      typeof msg.serializeBase64String === "function"
+        ? msg.serializeBase64String()
+        : btoa(String.fromCharCode(...(msg.serializeBinary() as Uint8Array)));
+    (window as any).SteamClient?.Settings?.SetSetting?.(b64);
+    return true;
+  } catch (e) {
+    log(`Setting ${name} failed: ${e}`);
+    return false;
+  }
+}
+
+// Makes Steam's quick menu settings fit: its frame limit off and the refresh rate (0: leave it).
+// Returns what was changed.
+function fitClientSettings(hz: number): string[] {
+  const c = clientSettings();
+  if (!c) return [];
+  const done: string[] = [];
+  if (c.gamescope_disable_framelimit !== true && writeClientSetting("gamescope_disable_framelimit", true))
+    done.push("Disable Frame Limit on");
+  if (hz > 0 && c.gamescope_display_refresh_rate !== hz && writeClientSetting("gamescope_display_refresh_rate", hz))
+    done.push(`Refresh Rate ${c.gamescope_display_refresh_rate} -> ${hz}`);
+  return done;
+}
+
 
 // The game and profile Steam's store knows (its menu works from them).
 function storeGame(store: any): { game: string; profile: string } {
