@@ -42,6 +42,7 @@ interface Game extends Settings {
   profile: boolean;
   attached: boolean; // the game's launch options carry the limiter
   part: string; // what goes in front of %command%
+  gl: boolean; // the game draws with OpenGL: MangoHud's command goes right before %command% as well
 }
 
 interface Live {
@@ -53,6 +54,10 @@ interface Live {
   anti_cheat_ok: boolean;
   frame_generation_by: string | null;
   external: boolean; // an external display is connected
+  with_option: boolean; // the game was started with the limiter's launch option
+  opengl: boolean; // it draws with OpenGL only (MangoHud's Vulkan layer cannot join)
+  mangohud_command: boolean; // MangoHud's "mangohud" command is installed
+  with_gl: boolean; // started through MangoHud's command
 }
 
 const getInfo = callable<[], Info>("get_info");
@@ -66,6 +71,7 @@ const setAttached = callable<[appid: string, name: string, on: boolean], Game>("
 const attachedGames = callable<[], Record<string, string>>("attached_games");
 const getLive = callable<[appid: string], Live>("get_live");
 const pluginsRunning = callable<[], string[]>("plugins_running");
+const setGl = callable<[appid: string, name: string, on: boolean], Game>("set_gl");
 const getSteamAuto = callable<[], boolean>("get_steam_auto");
 const setSteamAuto = callable<[on: boolean], boolean>("set_steam_auto");
 const backendLog = callable<[message: string], void>("log");
@@ -141,8 +147,13 @@ function writeLaunchOptions(appid: string, shortcut: boolean, value: string) {
 // "MANGOHUD=1 MANGOHUD_CONFIGFILE=<…/decky-mango-limiter/…conf>" in front of %command%
 const PART_RE = /\s*MANGOHUD=1\s+MANGOHUD_CONFIGFILE=\S*decky-mango-limiter\S*/g;
 
+// OpenGL games: MangoHud's own command, right before %command% (behind any other wrapper). "env"
+// keeps it a plain command wherever it stands; the variable marks it as the plugin's.
+const GL_PART = "env DECKY_MANGO_LIMITER_GL=1 mangohud";
+const GL_RE = /\s*env DECKY_MANGO_LIMITER_GL=1 mangohud(?=\s|$)/g;
+
 function stripPart(opts: string): string {
-  let out = opts.replace(PART_RE, " ").replace(/\s{2,}/g, " ").trim();
+  let out = opts.replace(PART_RE, " ").replace(GL_RE, " ").replace(/\s{2,}/g, " ").trim();
   if (out === "%command%") out = "";
   return out;
 }
@@ -150,17 +161,22 @@ function stripPart(opts: string): string {
 // Environment variables only work at the very start of the launch options: in front of a wrapper
 // such as "gamemoderun %command%" they reach the game through it; after it they would be taken
 // for the program to start.
-function addPart(opts: string, part: string): string {
+function addPart(opts: string, part: string, gl = false): string {
   const clean = stripPart(opts);
-  if (clean.includes("%command%")) return `${part} ${clean}`;
-  return clean ? `${part} %command% ${clean}` : `${part} %command%`;
+  const out = clean.includes("%command%") ? `${part} ${clean}` : clean ? `${part} %command% ${clean}` : `${part} %command%`;
+  return gl ? out.replace("%command%", `${GL_PART} %command%`) : out;
+}
+
+// Whether the launch options carry the limiter as this game needs it.
+function hasPart(opts: string, g: { part: string; gl: boolean }): boolean {
+  return opts.includes(g.part) && opts.includes(GL_PART) === g.gl;
 }
 
 // Adds or removes the limiter in the game's launch options; tells the backend. true if it worked.
-async function applyLaunchOptions(appid: string, name: string, part: string, on: boolean): Promise<boolean> {
+async function applyLaunchOptions(appid: string, name: string, part: string, on: boolean, gl = false): Promise<boolean> {
   const shortcut = isShortcut(appid);
   const before = await readLaunchOptions(appid, shortcut);
-  const next = on ? addPart(before, part) : stripPart(before);
+  const next = on ? addPart(before, part, gl) : stripPart(before);
   if (next !== before) writeLaunchOptions(appid, shortcut, next);
   await new Promise((r) => setTimeout(r, 400));
   const after = await readLaunchOptions(appid, shortcut);
@@ -177,11 +193,11 @@ async function ensureAttached(appid: string, name: string): Promise<Game | null>
   const live = await getLive(appid);
   if (live.anti_cheat && !live.anti_cheat_ok) return g;
   const opts = await readLaunchOptions(appid, isShortcut(appid));
-  if (opts.includes(g.part)) {
+  if (hasPart(opts, g)) {
     if (!g.attached) await setAttached(appid, name, true);
     return await getGame(appid, name);
   }
-  if (await applyLaunchOptions(appid, name, g.part, true)) return await getGame(appid, name);
+  if (await applyLaunchOptions(appid, name, g.part, true, g.gl)) return await getGame(appid, name);
   return g;
 }
 
@@ -944,6 +960,7 @@ function Content() {
   const [live, setLive] = useState<Live | null>(null);
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState<{ plugin: string; name: string }[]>([]);
+  const missingSince = useRef<number>(0); // since when the game runs with the option but without MangoHud
   const [auto, setAuto] = useState(true);
   const steamNote = useSteamNote();
   const saveTimer = useRef<number | null>(null);
@@ -977,7 +994,25 @@ function Content() {
     let stop = false;
     const poll = async () => {
       const l = await getLive(app.appid);
-      if (!stop) setLive(l);
+      if (stop) return;
+      setLive(l);
+      // An OpenGL game: the Vulkan layer never joins it. After 20 s with the launch option and
+      // without MangoHud, the game gets MangoHud's command instead (from its next start).
+      if (l.running && l.with_option && !l.loaded) {
+        missingSince.current ||= Date.now();
+        if (Date.now() - missingSince.current > 20000 && l.opengl && l.mangohud_command) {
+          const g = await getGame(app.appid, app.name);
+          if (g.enabled && !g.gl) {
+            await setGl(app.appid, app.name, true);
+            const after = await ensureAttached(app.appid, app.name);
+            if (after) setGameState(after);
+            log(`Game ${app.appid} draws with OpenGL: launch option now with MangoHud's command`);
+            toaster.toast({ title: "Decky Mango Limiter", body: `${app.name} uses OpenGL: restart it once more to limit it.` });
+          }
+        }
+      } else {
+        missingSince.current = 0;
+      }
     };
     poll();
     const t = window.setInterval(poll, 2000);
@@ -1202,10 +1237,25 @@ function Content() {
           <PanelSectionRow>
             {!game.attached ? (
               <Note color={TONE.yellow}>Setting up… (the limiter is added to this game's launch options)</Note>
-            ) : live?.running && !live.loaded ? (
+            ) : live?.running && !live.loaded && !live.with_option ? (
               <Note color={TONE.yellow}>
                 <b>Restart {app.name} once:</b> MangoHud loads when the game starts. From then on, changes apply at once.
               </Note>
+            ) : live?.running && !live.loaded && live.opengl && !game.gl && live.mangohud_command ? (
+              <Note color={TONE.yellow}>Checking how {app.name} draws…</Note>
+            ) : live?.running && !live.loaded && live.opengl && !game.gl ? (
+              <Warning tone="yellow" title="This OpenGL game can't be limited">
+                It draws with OpenGL, and MangoHud's &quot;mangohud&quot; command, which OpenGL games need, is not installed.
+              </Warning>
+            ) : live?.running && !live.loaded && game.gl && !live.with_gl ? (
+              <Note color={TONE.yellow}>
+                <b>Restart {app.name} once more:</b> it draws with OpenGL and now starts through MangoHud&apos;s command.
+              </Note>
+            ) : live?.running && !live.loaded && live.with_gl ? (
+              <Warning tone="yellow" title="MangoHud could not join this game">
+                It started through MangoHud&apos;s command, but MangoHud is not in it (for example a 32-bit game without
+                MangoHud&apos;s 32-bit libraries), so it runs without a limit.
+              </Warning>
             ) : limiting && live?.loaded ? (
               <Note color={TONE.green}>
                 Limited by MangoHud: {live.limit} FPS, {game.method === "early" ? "Early (smoothest)" : "Late (lowest latency)"}.

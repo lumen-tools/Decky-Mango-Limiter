@@ -24,6 +24,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 
@@ -443,7 +444,7 @@ class Store:
 
     def __init__(self, model=None):
         self.model = model
-        self.data = {"global": _clean({}, model), "games": {}, "attached": {}, "steam_auto": True}
+        self.data = {"global": _clean({}, model), "games": {}, "attached": {}, "steam_auto": True, "gl": {}}
 
     def load(self):
         try:
@@ -457,6 +458,8 @@ class Store:
             if str(appid).isdigit() and isinstance(g, dict):
                 self.data["games"][str(appid)] = {**_clean(g, self.model), "name": str(g.get("name") or "")}
         self.data["attached"] = {str(a): str(n) for a, n in (raw.get("attached") or {}).items() if str(a).isdigit()}
+        # games that draw with OpenGL: MangoHud joins them through its "mangohud" command
+        self.data["gl"] = {str(a): str(n) for a, n in (raw.get("gl") or {}).items() if str(a).isdigit()}
         self.data["steam_auto"] = raw.get("steam_auto", True) is not False
 
     def save(self):
@@ -476,7 +479,8 @@ class Store:
         e = self.effective(appid)
         name = name or (self.data["games"].get(appid) or {}).get("name") or self.data["attached"].get(appid, "")
         return {"appid": appid, "name": name, "enabled": e["enabled"], "fps": e["fps"], "method": e["method"],
-                "profile": e["profile"], "attached": appid in self.data["attached"], "part": launch_part(appid)}
+                "profile": e["profile"], "attached": appid in self.data["attached"], "part": launch_part(appid),
+                "gl": appid in self.data["gl"]}
 
     def limit_for(self, appid):
         """(fps limit written into the game's MangoHud file, why it is 0)."""
@@ -634,6 +638,38 @@ def game_processes(appid):
         if any(k in env for k in keys):
             pids.append(int(d))
     return pids
+
+
+def started_with(pids, marker=b"decky-mango-limiter"):
+    """Whether the game was started with the limiter's launch option (its MangoHud file), or with
+    marker in its environment."""
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                if marker in fh.read():
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def graphics_apis(pids):
+    """(OpenGL in use, Vulkan in use) by the game's processes, from the libraries they mapped."""
+    gl = vk = False
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/maps", "r", errors="replace") as fh:
+                maps = fh.read()
+        except OSError:
+            continue
+        vk = vk or "libvulkan.so" in maps
+        gl = gl or any(lib in maps for lib in ("libGLX", "libGL.so", "libEGL.so", "libOpenGL.so"))
+    return gl, vk
+
+
+def mangohud_command():
+    """MangoHud's "mangohud" command (OpenGL games), if installed with MangoHud."""
+    return shutil.which("mangohud") or ("/usr/bin/mangohud" if os.path.exists("/usr/bin/mangohud") else None)
 
 
 def mangohud_loaded(pids):
@@ -796,6 +832,16 @@ class Plugin:
             decky.logger.info("gamescope set: %s", ", ".join(done))
         return done
 
+    async def set_gl(self, appid: str, name: str, on: bool) -> dict:
+        """The game draws with OpenGL: its launch option gets MangoHud's command (or no longer)."""
+        appid = valid_appid(appid)
+        if on:
+            self.store.data["gl"][appid] = name
+        else:
+            self.store.data["gl"].pop(appid, None)
+        await self._run(self.store.save)
+        return self.store.game_view(appid, name)
+
     async def plugins_running(self) -> list:
         """The other lumen-tools plugins that run now (their shared status is fresh)."""
         return sorted({d.get("plugin") for d in await self._run(shared_read, PLUGIN_ID)})
@@ -804,9 +850,20 @@ class Plugin:
         appid = valid_appid(appid)
         pids = await self._run(game_processes, appid)
         limit, why = self.store.limit_for(appid)
+        loaded = await self._run(mangohud_loaded, pids) if pids else False
+        gl = vk = False
+        if pids and not loaded:
+            gl, vk = await self._run(graphics_apis, pids)
         return {
             "running": bool(pids),
-            "loaded": await self._run(mangohud_loaded, pids) if pids else False,
+            "loaded": loaded,
+            # started with the launch option (else MangoHud cannot be in it yet)
+            "with_option": await self._run(started_with, pids) if pids else False,
+            # started through MangoHud's command (OpenGL launch option)
+            "with_gl": await self._run(started_with, pids, b"DECKY_MANGO_LIMITER_GL=1") if pids else False,
+            # draws with OpenGL only: the Vulkan layer cannot join, MangoHud's command can
+            "opengl": gl and not vk,
+            "mangohud_command": bool(await self._run(mangohud_command)),
             "limit": limit,
             "why": why,
             "anti_cheat": await self._run(has_anti_cheat, appid),
