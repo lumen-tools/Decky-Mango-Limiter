@@ -17,7 +17,7 @@ Decky-Plugin für das Steam Deck: begrenzt Spiele mit MangoHuds eigenem Limiter 
 - `src/index.tsx` – Oberfläche; setzt `MANGOHUD=1 MANGOHUD_CONFIGFILE=<datei>` vor `%command%`, sobald ein Spiel mit Limit startet (ab dem nächsten Start aktiv); „Remove from all games“ entfernt es wieder.
 - `tests/` – Backend-Test (Python, ohne Deck) und Startoptionen-Test (Node).
 
-## Offen / auf dem Deck zu prüfen
+## Auf dem Deck bestätigt (1.0.0, Test des Besitzers)
 
-- Ist MangoHuds Vulkan-Ebene im Spielmodus von SteamOS vorhanden? Das Plugin sucht sie in den `implicit_layer.d`-Ordnern und warnt sonst.
-- Greift das Neuladen der Datei bei FPS- und Methoden-Änderung live?
+- MangoHuds Vulkan-Ebene ist im Spielmodus von SteamOS vorhanden; das Limit greift („Limited by MangoHud: … FPS, Early“).
+- FPS- und Methoden-Änderungen wirken sofort (Neuladen der Datei). Nur beim ersten Mal braucht ein Spiel einen Neustart (Startoption); das ist so gewollt (Alternative wäre eine sichtbare Startoption von Hand).
