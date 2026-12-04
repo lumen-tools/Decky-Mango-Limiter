@@ -674,6 +674,10 @@ class Plugin:
             games.setdefault(appid, "")
         return games
 
+    async def log(self, message: str) -> None:
+        """A line from the frontend in the plugin's log (Decky: logs/decky-mango-limiter)."""
+        decky.logger.info("frontend: %s", str(message)[:2000])
+
     # --- Steam's frame limit and refresh rate, set by the frontend to fit the limit
     async def get_steam_auto(self) -> bool:
         return self.store.data["steam_auto"]

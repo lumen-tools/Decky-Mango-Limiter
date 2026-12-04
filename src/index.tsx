@@ -9,6 +9,7 @@ import {
   Router,
   SliderField,
   ToggleField,
+  findModuleExport,
   staticClasses,
 } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
@@ -67,6 +68,11 @@ const getLive = callable<[appid: string], Live>("get_live");
 const pluginsRunning = callable<[], string[]>("plugins_running");
 const getSteamAuto = callable<[], boolean>("get_steam_auto");
 const setSteamAuto = callable<[on: boolean], boolean>("set_steam_auto");
+const backendLog = callable<[message: string], void>("log");
+const log = (message: string) => {
+  console.log(`[Mango Limiter] ${message}`);
+  backendLog(message).catch(() => {});
+};
 const steamTarget = callable<[appid: string], { limit: number; auto: boolean; external: boolean }>("steam_target");
 const setAntiCheatAllowed = callable<[appid: string, allow: boolean], boolean>("set_anti_cheat_allowed");
 const antiCheatAllowedCount = callable<[], number>("anti_cheat_allowed_count");
@@ -223,133 +229,129 @@ function fittingRefresh(fps: number, rates: number[]): number {
 // Steam's Performance settings (… → Performance): frame limit and refresh rate
 // ---------------------------------------------------------------------------------------------
 // While MangoHud limits the running game, the plugin turns Steam's own frame limit off ("Disable
-// Frame Limit") and sets the refresh rate the frame rate fits, in the profile Steam uses right now
-// (the game's own one with Steam's "Use per-game profile", else the global one). The Deck's
-// built-in screen is validated by Valve for every refresh rate it offers; an external display is
-// left alone. SteamClient.System.Perf is not documented by Valve: its messages are protobufs,
-// written and read here by hand with the field numbers from SteamDB's collection of Steam's
-// protobufs (CMsgSystemPerfState, CMsgSystemPerfUpdateSettings, CMsgSystemPerfSettingsPerApp,
-// CMsgSystemPerfLimits).
+// Frame Limit") and sets the refresh rate the frame rate fits, in the profile Steam uses right now.
+// Only on the Deck's own screen. SteamClient.System.Perf is not documented by Valve: the messages
+// are built and read with Steam's own protobuf classes (CMsgSystemPerfUpdateSettings,
+// CMsgSystemPerfSettings, CMsgSystemPerfSettingsPerApp, CMsgSystemPerfState), found in its code by
+// their field accessors. Without them the plugin changes nothing in Steam. Every step is logged
+// to the plugin's log, so a failure on a Deck can be found.
 
-type PbValue = bigint | Uint8Array;
+type MessageClass = (new () => any) & { deserializeBinary?: (data: Uint8Array) => any };
 
-function readVarint(b: Uint8Array, at: number): [bigint, number] {
-  let value = 0n;
-  let shift = 0n;
-  let i = at;
-  while (i < b.length) {
-    const x = b[i++];
-    value |= BigInt(x & 0x7f) << shift;
-    if (!(x & 0x80)) break;
-    shift += 7n;
+const hasMethods = (e: any, names: string[]) => {
+  try {
+    return typeof e === "function" && !!e.prototype && names.every((n) => typeof e.prototype[n] === "function");
+  } catch {
+    return false;
   }
-  return [value, i];
-}
+};
 
-function decodePb(b: Uint8Array): Map<number, PbValue[]> {
-  const out = new Map<number, PbValue[]>();
-  let i = 0;
-  while (i < b.length) {
-    let key: bigint;
-    [key, i] = readVarint(b, i);
-    const field = Number(key >> 3n);
-    const wire = Number(key & 7n);
-    let value: PbValue;
-    if (wire === 0) {
-      [value, i] = readVarint(b, i);
-    } else if (wire === 2) {
-      let len: bigint;
-      [len, i] = readVarint(b, i);
-      value = b.slice(i, i + Number(len));
-      i += Number(len);
-    } else if (wire === 1) {
-      i += 8;
-      continue;
-    } else if (wire === 5) {
-      i += 4;
-      continue;
-    } else {
-      break;
+let classes: { update?: MessageClass; settings?: MessageClass; perApp?: MessageClass; state?: MessageClass } | null = null;
+
+function steamClasses() {
+  if (classes) return classes;
+  const find = (names: string[]): MessageClass | undefined => {
+    try {
+      return findModuleExport((e: any) => hasMethods(e, names)) ?? undefined;
+    } catch {
+      return undefined;
     }
-    if (!out.has(field)) out.set(field, []);
-    out.get(field)!.push(value);
-  }
-  return out;
+  };
+  classes = {
+    update: find(["set_reset_to_default", "set_settings_delta", "set_gameid"]),
+    settings: find(["set_per_app", "per_app", "set_global"]),
+    perApp: find(["set_fps_limit", "set_is_fps_limit_enabled", "set_display_refresh_manual_hz"]),
+    state: find(["active_profile_game_id", "current_game_id", "limits", "settings"]),
+  };
+  log(`Steam message classes: ${Object.entries(classes).map(([k, v]) => `${k}=${v ? "found" : "missing"}`).join(", ")}`);
+  return classes;
 }
 
-function writeVarint(v: bigint): number[] {
-  const out: number[] = [];
-  let rest = v;
-  do {
-    let x = Number(rest & 0x7fn);
-    rest >>= 7n;
-    if (rest > 0n) x |= 0x80;
-    out.push(x);
-  } while (rest > 0n);
-  return out;
-}
-
-function pbField(field: number, value: bigint | number[]): number[] {
-  if (typeof value === "bigint") return [...writeVarint(BigInt(field << 3)), ...writeVarint(value)];
-  return [...writeVarint(BigInt((field << 3) | 2)), ...writeVarint(BigInt(value.length)), ...value];
-}
+// toObject() of Steam's classes uses snake_case; camelCase is accepted too.
+const pick = (o: any, snake: string) => o?.[snake] ?? o?.[snake.replace(/_([a-z])/g, (_, c) => c.toUpperCase())];
 
 interface PerfState {
-  fpsLimitEnabled: boolean; // Steam's own frame limit is on (off: "Disable Frame Limit")
+  currentGameId: string;
+  profileGameId: string; // the profile Steam uses now ("0" or "": the global one)
+  fpsLimitEnabled: boolean;
   hz: number; // the refresh rate Steam sets for the built-in screen (0: not reported)
   hzMin: number;
   hzMax: number;
-  profile: bigint; // the game id of the profile Steam uses now (0: the global one)
 }
 
-// Steam hands the message over as an ArrayBuffer; a base64 text is accepted as well.
-function toBytes(data: ArrayBuffer | Uint8Array | string): Uint8Array {
-  if (typeof data === "string") return Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-  return data instanceof Uint8Array ? data : new Uint8Array(data);
-}
-
-function parsePerfState(data: ArrayBuffer | Uint8Array | string): PerfState {
-  const state = decodePb(toBytes(data));
-  const num = (m: Map<number, PbValue[]> | undefined, f: number) => {
-    const v = m?.get(f)?.[0];
-    return typeof v === "bigint" ? Number(v) : 0;
-  };
-  const sub = (m: Map<number, PbValue[]> | undefined, f: number) => {
-    const v = m?.get(f)?.[0];
-    return v instanceof Uint8Array ? decodePb(v) : undefined;
-  };
-  const limits = sub(state, 1);
-  const perApp = sub(sub(state, 2), 2);
-  const profile = state.get(4)?.[0];
+function readState(buffer: ArrayBuffer | Uint8Array): PerfState | null {
+  const State = steamClasses().state;
+  if (!State?.deserializeBinary) return null;
+  const obj = State.deserializeBinary(buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)).toObject(false);
+  const perApp = pick(pick(obj, "settings"), "per_app") ?? {};
+  const limits = pick(obj, "limits") ?? {};
   return {
-    fpsLimitEnabled: num(perApp, 10) !== 0, // is_fps_limit_enabled (protobuf leaves out false)
-    hz: num(perApp, 13), // display_refresh_manual_hz
-    hzMin: num(limits, 11),
-    hzMax: num(limits, 12),
-    profile: typeof profile === "bigint" ? profile : 0n,
+    currentGameId: String(pick(obj, "current_game_id") ?? ""),
+    profileGameId: String(pick(obj, "active_profile_game_id") ?? ""),
+    fpsLimitEnabled: !!pick(perApp, "is_fps_limit_enabled"),
+    hz: Number(pick(perApp, "display_refresh_manual_hz") ?? 0),
+    hzMin: Number(pick(limits, "display_refresh_manual_hz_min") ?? 0),
+    hzMax: Number(pick(limits, "display_refresh_manual_hz_max") ?? 0),
   };
 }
 
-// CMsgSystemPerfUpdateSettings { gameid = profile, settings_delta { per_app {
-//   is_fps_limit_enabled = false, display_refresh_manual_hz = hz } } }
-function steamUpdate(profile: bigint, hz: number): string {
-  const perApp = [...pbField(10, 0n), ...(hz > 0 ? pbField(13, BigInt(hz)) : [])];
-  const msg = [...pbField(1, profile), ...pbField(3, pbField(2, perApp))];
-  return btoa(String.fromCharCode(...msg));
+// Steam's own store of these settings (made by Steam's Performance menu) also holds the state:
+// used until Steam reports a change, since it only reports its settings when they change.
+function perfStore(): any {
+  const w = window as any;
+  if (w.SystemPerfStore) return w.SystemPerfStore;
+  try {
+    return findModuleExport((e: any) => e?.prototype?.SetSplitScalingScaler && e?.Get)?.Get();
+  } catch {
+    return null;
+  }
 }
 
-// An update that changes nothing: Steam answers with its current state (it reports its settings
-// only when they change, so without this the plugin would not know them until then).
-function emptyUpdate(): string {
-  return btoa(String.fromCharCode(...pbField(3, [])));
+function stateFromStore(): PerfState | null {
+  try {
+    let o = perfStore()?.msgState;
+    if (!o) return null;
+    if (typeof o.toObject === "function") o = o.toObject(false);
+    const perApp = pick(pick(o, "settings"), "per_app") ?? {};
+    const limits = pick(o, "limits") ?? {};
+    return {
+      currentGameId: String(pick(o, "current_game_id") ?? ""),
+      profileGameId: String(pick(o, "active_profile_game_id") ?? ""),
+      fpsLimitEnabled: !!pick(perApp, "is_fps_limit_enabled"),
+      hz: Number(pick(perApp, "display_refresh_manual_hz") ?? 0),
+      hzMin: Number(pick(limits, "display_refresh_manual_hz_min") ?? 0),
+      hzMax: Number(pick(limits, "display_refresh_manual_hz_max") ?? 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+// CMsgSystemPerfUpdateSettings { gameid, settings_delta { per_app { is_fps_limit_enabled = false,
+// display_refresh_manual_hz = hz } } }, as base64 like Steam's own menu sends it. null: not possible.
+function buildUpdate(gameId: string, hz: number): string | null {
+  const { update: Update, settings: Settings, perApp: PerApp } = steamClasses();
+  if (!Update || !Settings || !PerApp) return null;
+  const perApp = new PerApp();
+  perApp.set_is_fps_limit_enabled(false);
+  if (hz > 0) perApp.set_display_refresh_manual_hz(hz);
+  const settings = new Settings();
+  settings.set_per_app(perApp);
+  const msg = new Update();
+  msg.set_gameid(gameId);
+  msg.set_settings_delta(settings);
+  if (typeof msg.serializeBase64String === "function") return msg.serializeBase64String();
+  const bin: Uint8Array = msg.serializeBinary();
+  return btoa(String.fromCharCode(...bin));
 }
 
 let perfState: PerfState | null = null;
-const perfListeners = new Set<(s: PerfState | null) => void>();
+const perfListeners = new Set<() => void>();
 let perfReg: { unregister?: () => void } | null = null;
 let steamTimer: number | null = null;
 let lastApplied = ""; // what was last sent to Steam (game, profile, limit, refresh rate)
-let steamNote = ""; // what the plugin did in Steam's settings, for the panel
+let steamNote = ""; // what Steam holds after the plugin's change, for the panel
+let steamProblem = ""; // why the plugin could not set it
 let fallbackRates: number[] = [];
 
 function perfApi(): any {
@@ -357,51 +359,83 @@ function perfApi(): any {
 }
 
 function notifyPerf() {
-  perfListeners.forEach((f) => f(perfState));
+  perfListeners.forEach((f) => f());
+}
+
+function clearSteam() {
+  lastApplied = "";
+  if (steamNote || steamProblem) {
+    steamNote = "";
+    steamProblem = "";
+    notifyPerf();
+  }
+}
+
+// After a change: what Steam holds now (its state arrives through RegisterForStateChanges).
+function checkSteam(hz: number) {
+  window.setTimeout(() => {
+    const s = perfState;
+    if (!s) {
+      steamNote = hz > 0 ? `Steam: frame limit off, ${hz} Hz (sent)` : "Steam: frame limit off (sent)";
+    } else if (s.fpsLimitEnabled || (hz > 0 && s.hz !== hz)) {
+      steamNote = "";
+      steamProblem = `Steam did not take it (frame limit ${s.fpsLimitEnabled ? "on" : "off"}, ${s.hz || "?"} Hz).`;
+      log(`Steam kept: limit enabled=${s.fpsLimitEnabled} hz=${s.hz} profile=${s.profileGameId} game=${s.currentGameId}`);
+    } else {
+      steamNote = `Steam: frame limit off, ${s.hz || hz} Hz`;
+      steamProblem = "";
+      log(`Steam holds: limit off, ${s.hz} Hz (profile ${s.profileGameId})`);
+    }
+    notifyPerf();
+  }, 1500);
 }
 
 // Called every 2 s and after each change: makes Steam's settings fit the running game's limit.
 async function syncSteam() {
   const app = currentApp();
   const api = perfApi();
-  if (!app || !api?.UpdateSettings) {
-    lastApplied = "";
-    if (steamNote) {
-      steamNote = "";
-      notifyPerf();
-    }
-    return;
-  }
+  if (!app || !api?.UpdateSettings) return clearSteam();
   let t: { limit: number; auto: boolean; external: boolean };
   try {
     t = await steamTarget(app.appid);
   } catch {
     return;
   }
-  if (!t.auto || t.external || t.limit <= 0) {
-    lastApplied = "";
-    if (steamNote) {
-      steamNote = "";
-      notifyPerf();
-    }
-    return;
-  }
+  if (!t.auto || t.external || t.limit <= 0) return clearSteam();
+  if (!perfState) perfState = stateFromStore();
   const lo = perfState?.hzMin || 0;
   const hi = perfState?.hzMax || 0;
   const rates = lo > 0 && hi >= lo ? Array.from({ length: hi - lo + 1 }, (_, i) => lo + i) : fallbackRates;
   const hz = fittingRefresh(t.limit, rates);
-  const profile = perfState?.profile ?? 0n;
+  // the profile Steam uses now: the game's own one, else the global one (Steam's menu does the same)
+  const profile = perfState?.profileGameId && perfState.profileGameId !== "0" ? perfState.profileGameId : perfState?.currentGameId || app.appid;
   const key = `${app.appid}|${profile}|${t.limit}|${hz}`;
   // sent once per game, profile, limit and refresh rate: a later change by hand in Steam stays
   if (key === lastApplied) return;
+  lastApplied = key;
+  let msg: string | null = null;
   try {
-    api.UpdateSettings(steamUpdate(profile, hz));
-    lastApplied = key;
-    steamNote = hz > 0 ? `Steam: frame limit off, ${hz} Hz` : "Steam: frame limit off";
-  } catch {
-    steamNote = "";
+    msg = buildUpdate(profile, hz);
+  } catch (e) {
+    log(`Building Steam's message failed: ${e}`);
   }
-  notifyPerf();
+  if (!msg) {
+    steamNote = "";
+    steamProblem = "This Steam version does not let the plugin set it: set it by hand.";
+    notifyPerf();
+    return;
+  }
+  log(`State: ${perfState ? JSON.stringify(perfState) : "none yet"}`);
+  log(`UpdateSettings profile ${profile} (game ${app.appid}): limit off, ${hz} Hz -> ${msg}`);
+  try {
+    await api.UpdateSettings(msg);
+  } catch (e) {
+    log(`UpdateSettings failed: ${e}`);
+    steamProblem = "Steam refused the change: set it by hand.";
+    notifyPerf();
+    return;
+  }
+  checkSteam(hz);
 }
 
 function startSteamSync(rates: number[]) {
@@ -409,15 +443,17 @@ function startSteamSync(rates: number[]) {
   const api = perfApi();
   try {
     perfReg =
-      api?.RegisterForStateChanges?.((data: ArrayBuffer | string) => {
+      api?.RegisterForStateChanges?.((data: ArrayBuffer) => {
         try {
-          perfState = parsePerfState(data);
-          notifyPerf();
-        } catch {
-          // keep the last state
+          const s = readState(data);
+          if (s) {
+            perfState = s;
+            notifyPerf();
+          }
+        } catch (e) {
+          log(`Reading Steam's state failed: ${e}`);
         }
       }) ?? null;
-    if (perfReg) api?.UpdateSettings?.(emptyUpdate());
   } catch {
     perfReg = null;
   }
@@ -431,7 +467,7 @@ function stopSteamSync() {
   steamTimer = null;
 }
 
-function useSteamNote(): string {
+function useSteamNote(): { note: string; problem: string } {
   const [, set] = useState(0);
   useEffect(() => {
     const f = () => set((n) => n + 1);
@@ -440,7 +476,7 @@ function useSteamNote(): string {
       perfListeners.delete(f);
     };
   }, []);
-  return steamNote;
+  return { note: steamNote, problem: steamProblem };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -486,9 +522,16 @@ function SteamLimitHint({ fps, rates }: { fps: number; rates: number[] }) {
 }
 
 // Steam's frame limit and refresh rate: set by the plugin (auto), or a hint to set them by hand.
-function SteamPart({ fps, rates, auto, external, note }: { fps: number; rates: number[]; auto: boolean; external: boolean; note: string }) {
+function SteamPart({ fps, rates, auto, external, note, problem }: { fps: number; rates: number[]; auto: boolean; external: boolean; note: string; problem: string }) {
   const hz = fittingRefresh(fps, rates);
   if (!auto || external) return <SteamLimitHint fps={fps} rates={rates} />;
+  if (problem)
+    return (
+      <>
+        <Note color={TONE.yellow}>{problem}</Note>
+        <SteamLimitHint fps={fps} rates={rates} />
+      </>
+    );
   if (hz === 0)
     return (
       <Warning tone="yellow" title={`${fps} FPS fit none of the refresh rates`}>
@@ -748,7 +791,7 @@ function Content() {
           {noMango}
           {global.enabled && (
             <PanelSectionRow>
-              <SteamPart fps={global.fps} rates={rates} auto={auto} external={false} note="" />
+              <SteamPart fps={global.fps} rates={rates} auto={auto} external={false} note="" problem="" />
             </PanelSectionRow>
           )}
           <PanelSectionRow>
@@ -843,7 +886,7 @@ function Content() {
         )}
         {limiting && (
           <PanelSectionRow>
-            <SteamPart fps={live!.limit} rates={rates} auto={auto} external={!!live?.external} note={live?.loaded ? steamNote : ""} />
+            <SteamPart fps={live!.limit} rates={rates} auto={auto} external={!!live?.external} note={live?.loaded ? steamNote.note : ""} problem={live?.loaded ? steamNote.problem : ""} />
           </PanelSectionRow>
         )}
       </PanelSection>
