@@ -73,6 +73,7 @@ const log = (message: string) => {
   console.log(`[Mango Limiter] ${message}`);
   backendLog(message).catch(() => {});
 };
+const gamescopeState = callable<[], { refresh: number | null; fps_limit: number | null }>("gamescope_state");
 const steamTarget = callable<[appid: string], { limit: number; auto: boolean; external: boolean }>("steam_target");
 const setAntiCheatAllowed = callable<[appid: string, allow: boolean], boolean>("set_anti_cheat_allowed");
 const antiCheatAllowedCount = callable<[], number>("anti_cheat_allowed_count");
@@ -456,6 +457,9 @@ function clearSteam() {
 // After a change: what Steam holds now (its state arrives through RegisterForStateChanges).
 function checkSteam(hz: number) {
   window.setTimeout(() => {
+    gamescopeState()
+      .then((g) => log(`gamescope: refresh ${g.refresh ?? "not set"}, frame limit ${g.fps_limit ?? "not set"}`))
+      .catch(() => {});
     const s = perfState;
     if (!s) {
       steamNote = hz > 0 ? `Steam: frame limit off, ${hz} Hz (sent)` : "Steam: frame limit off (sent)";
@@ -624,6 +628,13 @@ function startSteamSync(rates: number[]) {
             if (line !== lastStateLine) {
               lastStateLine = line;
               log(`Steam reports: ${line}`);
+              window.setTimeout(
+                () =>
+                  gamescopeState()
+                    .then((g) => log(`gamescope after that report: refresh ${g.refresh ?? "not set"}, frame limit ${g.fps_limit ?? "not set"}`))
+                    .catch(() => {}),
+                1000,
+              );
             }
             perfState = s;
             notifyPerf();

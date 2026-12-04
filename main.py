@@ -24,6 +24,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 import time
 
 import decky
@@ -527,6 +528,47 @@ def external_display():
     return False
 
 
+def _x_env():
+    """DISPLAY and XAUTHORITY of the running Steam client: gamescope's X server lets only clients
+    with its key reach the root window, and Decky's backend does not have them in its environment."""
+    env = dict(os.environ, DISPLAY=":0", LD_LIBRARY_PATH="")
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        return env
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/comm", encoding="utf-8") as fh:
+                if fh.read().strip() != "steam":
+                    continue
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                pairs = [kv.split(b"=", 1) for kv in fh.read().split(b"\0") if b"=" in kv]
+        except OSError:
+            continue
+        found = {k.decode(errors="replace"): v.decode(errors="replace") for k, v in pairs}
+        if found.get("DISPLAY"):
+            env["DISPLAY"] = found["DISPLAY"]
+            if found.get("XAUTHORITY"):
+                env["XAUTHORITY"] = found["XAUTHORITY"]
+            break
+    return env
+
+
+def _xprop_root(atom):
+    """A number from a property of gamescope's root window (None if not set or not readable)."""
+    try:
+        r = subprocess.run(["xprop", "-root", atom], capture_output=True, text=True, env=_x_env(), timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"=\s*(\d+)", r.stdout)
+    return int(m.group(1)) if r.returncode == 0 and m else None
+
+
+def gamescope_state():
+    """What gamescope really does: the refresh rate Steam asked it for and its frame limit."""
+    return {"refresh": _xprop_root("GAMESCOPE_DYNAMIC_REFRESH"), "fps_limit": _xprop_root("GAMESCOPE_FPS_LIMIT")}
+
+
 def running():
     return _RUNNING["on"]
 
@@ -700,6 +742,9 @@ class Plugin:
                 limit = 0
         return {"limit": limit, "auto": self.store.data["steam_auto"],
                 "external": await self._run(external_display)}
+
+    async def gamescope_state(self) -> dict:
+        return await self._run(gamescope_state)
 
     async def plugins_running(self) -> list:
         """The other lumen-tools plugins that run now (their shared status is fresh)."""
