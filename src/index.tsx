@@ -134,9 +134,12 @@ function stripPart(opts: string): string {
   return out;
 }
 
+// Environment variables only work at the very start of the launch options: in front of a wrapper
+// such as "gamemoderun %command%" they reach the game through it; after it they would be taken
+// for the program to start.
 function addPart(opts: string, part: string): string {
   const clean = stripPart(opts);
-  if (clean.includes("%command%")) return clean.replace("%command%", `${part} %command%`);
+  if (clean.includes("%command%")) return `${part} ${clean}`;
   return clean ? `${part} %command% ${clean}` : `${part} %command%`;
 }
 
