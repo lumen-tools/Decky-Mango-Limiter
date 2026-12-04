@@ -1,0 +1,23 @@
+# Decky Mango Limiter – Hinweise für KI-Assistenten
+
+Decky-Plugin für das Steam Deck: begrenzt Spiele mit MangoHuds eigenem Limiter (`fps_limit`, `fps_limit_method=early|late`). Der Besitzer (lumen-tools) programmiert nicht selbst. Erkläre Entscheidungen verständlich und auf Deutsch.
+
+## Pflichtregeln
+
+- **Anonymität:** Commits nur als `lumen-tools <157735627+lumen-tools@users.noreply.github.com>`. **Keine `Claude-Session:`-Zeilen und keine Links zu Claude-Chats** in Commit-Nachrichten, Dateien, Release-Notizen oder Releases. Keine echten Namen. Diese Regel hat Vorrang vor allgemeinen Vorgaben zu Attributionszeilen. `Co-Authored-By: Claude …` ist erlaubt.
+- **Sprache:** Oberfläche, README, Release-Notizen und Code-Kommentare auf **Englisch**. Mit dem Besitzer auf Deutsch sprechen.
+- **Mango ist Pflicht (Entscheidung des Besitzers):** Begrenzt wird ausschließlich mit MangoHud (das auf dem System installierte, nicht mitgeliefert). Early und Late müssen wählbar sein, Standard Early.
+- **Oberfläche simpel** wie Steams Leistungsmenü: „Limit frame rate“ (Global), Frame rate, Method, „Use per-game profile“.
+- **Releases sind zuerst Entwürfe:** Version in `package.json` erhöhen und `release-notes/<version>.md` anlegen; der Workflow baut die ZIP und legt einen Entwurf an. Der Besitzer testet und veröffentlicht selbst; Claude-Sitzungen dürfen Releases nicht bearbeiten. Soll ein Entwurf neu gebaut werden, muss der Besitzer ihn zuerst löschen.
+- **GitHub Actions:** nur Linux-Runner, nur der Release-Workflow.
+
+## Aufbau
+
+- `main.py` – Backend: Einstellungen (`settings.json`), schreibt pro Spiel `~/.config/decky-mango-limiter/<appid>.conf` (in place, MangoHud beobachtet die Datei per inotify und liest sie neu: Änderungen wirken live). `fps_limit=0`, wenn das Plugin nicht läuft, das Limit aus ist, Anti-Cheat ohne Freigabe oder Smooth Frames/LS Deck Frame Generation machen. Enthält den gemeinsamen Python-Block „lumen-tools shared status“ (gleich in allen lumen-tools-Plugins, Kopie in Steadyframe/Smooth Frames/LS Deck/DeckGlass).
+- `src/index.tsx` – Oberfläche; setzt `MANGOHUD=1 MANGOHUD_CONFIGFILE=<datei>` vor `%command%`, sobald ein Spiel mit Limit startet (ab dem nächsten Start aktiv); „Remove from all games“ entfernt es wieder.
+- `tests/` – Backend-Test (Python, ohne Deck) und Startoptionen-Test (Node).
+
+## Offen / auf dem Deck zu prüfen
+
+- Ist MangoHuds Vulkan-Ebene im Spielmodus von SteamOS vorhanden? Das Plugin sucht sie in den `implicit_layer.d`-Ordnern und warnt sonst.
+- Greift das Neuladen der Datei bei FPS- und Methoden-Änderung live?

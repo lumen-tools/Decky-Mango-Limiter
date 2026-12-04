@@ -1,0 +1,608 @@
+"""
+Decky Mango Limiter backend.
+
+Limits a game's frame rate with MangoHud's own limiter: fps_limit with fps_limit_method "early"
+(waits before a frame is shown: the flattest frame times, like RTSS' front edge sync) or "late"
+(waits after it: the lowest latency). MangoHud (https://github.com/flightlessmango/MangoHud, MIT)
+is not bundled: the plugin uses the MangoHud Vulkan layer that is installed on the system.
+
+How a game gets the limiter:
+  launch option (set by the frontend):  MANGOHUD=1 MANGOHUD_CONFIGFILE=<file> %command%
+  <file> = ~/.config/decky-mango-limiter/<appid>.conf, written by this backend:
+      no_display              (Steam's own performance overlay stays as it is)
+      fps_limit=<fps or 0>
+      fps_limit_method=early|late
+MangoHud watches that file and reads it again when it changes, so changes apply while the game
+runs. Only the first start after the launch option was added needs the game to start again.
+
+The files say fps_limit=0 (no limit) whenever the plugin is not running, in games with anti-cheat
+the user has not allowed, and where Decky Smooth Frames or LS Deck generate frames (they limit
+the real frames themselves). Settings: DECKY_PLUGIN_SETTINGS_DIR/settings.json.
+"""
+
+import asyncio
+import json
+import os
+import re
+import time
+
+import decky
+
+# --- lumen-tools shared status (begin) ---
+# The Decky plugins by lumen-tools (Steadyframe Limiter, Decky Mango Limiter, Decky Smooth Frames,
+# LS Deck, DeckGlass) tell each other what they do in which game, so that nothing runs twice.
+# Every plugin writes ~/.local/share/lumen-tools/deck/<plugin>.json and reads the files of the others:
+#   {"plugin": "ls-deck", "name": "LS Deck", "time": <seconds since 1970>,
+#    "games": {"<appid>": {"frame_generation": true, "limit": 30, "output": 60, "scaling": false}}, ...}
+# "limit": the plugin holds this game's real frames at that rate (0: it does not limit them);
+# "output": frames per second on screen. A file older than SHARED_MAX_AGE seconds belongs to a
+# plugin that is not running and is ignored. This block is the same in every plugin.
+import json as _json
+
+SHARED_DIR = os.path.join(decky.DECKY_USER_HOME, ".local", "share", "lumen-tools", "deck")
+SHARED_MAX_AGE = 30  # seconds; every plugin rewrites its file at least every 10 seconds
+
+
+def shared_write(plugin, name, games, **extra):
+    data = {"plugin": plugin, "name": name, "time": int(time.time()), "games": games, **extra}
+    path = os.path.join(SHARED_DIR, plugin + ".json")
+    os.makedirs(SHARED_DIR, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        _json.dump(data, fh)
+    _shared_own(os.path.dirname(SHARED_DIR), SHARED_DIR, tmp)
+    os.replace(tmp, path)
+
+
+def _shared_own(*paths):
+    """Decky may run the backend as root: the shared files belong to the user."""
+    if os.geteuid() != 0:
+        return
+    st = os.stat(decky.DECKY_USER_HOME)
+    for p in paths:
+        try:
+            os.chown(p, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+
+
+def shared_read(own):
+    """The files of the other plugins that are running now."""
+    out = []
+    try:
+        names = os.listdir(SHARED_DIR)
+    except OSError:
+        return out
+    for f in names:
+        if not f.endswith(".json") or f == own + ".json":
+            continue
+        try:
+            with open(os.path.join(SHARED_DIR, f), encoding="utf-8") as fh:
+                data = _json.load(fh)
+            if time.time() - float(data.get("time", 0)) < SHARED_MAX_AGE and isinstance(data.get("games"), dict):
+                out.append(data)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    return out
+
+
+def shared_game(own, appid):
+    """What the other running plugins do in this game: [{"plugin", "name", "frame_generation", "limit", ...}]."""
+    out = []
+    for data in shared_read(own):
+        g = data["games"].get(str(appid))
+        if isinstance(g, dict):
+            out.append({"plugin": data.get("plugin", ""), "name": data.get("name", ""), **g})
+    return out
+
+
+def shared_remove(plugin):
+    try:
+        os.remove(os.path.join(SHARED_DIR, plugin + ".json"))
+    except OSError:
+        pass
+
+# Anti-cheat: a game whose folder holds EasyAntiCheat, BattlEye or similar files is left untouched
+# by the plugins until the user allows it for that game, at their own risk (Vulkan layers like these
+# are common on Linux, but no anti-cheat promises to allow them). The allowance is shared by all
+# plugins: ~/.local/share/lumen-tools/deck/anti-cheat-ok/<appid>.
+ANTI_CHEAT_MARKERS = ("easyanticheat", "battleye", "beservice.exe", "beservice_x64.exe", "start_protected_game.exe",
+                      "eaanticheat.gameservicelauncher.exe", "anticheat", "nprotect", "xigncode", "gameguard", "vgk.sys",
+                      "mhypbase.dll")
+_STEAM_ROOTS = (os.path.join(decky.DECKY_USER_HOME, ".local", "share", "Steam"),
+                os.path.join(decky.DECKY_USER_HOME, ".steam", "steam"))
+_anti_cheat_cache = {}
+
+
+def steam_install_dir(appid):
+    """The folder a Steam game is installed in (from the Steam libraries' appmanifest files), or None."""
+    libraries = []
+    for root in _STEAM_ROOTS:
+        try:
+            with open(os.path.join(root, "steamapps", "libraryfolders.vdf"), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    parts = line.strip().split('"')
+                    if len(parts) >= 4 and parts[1].lower() == "path":
+                        libraries.append(parts[3].replace("\\\\", "\\"))
+        except OSError:
+            pass
+        libraries.append(root)
+    seen = set()
+    for lib in libraries:
+        real = os.path.realpath(lib)
+        if real in seen:
+            continue
+        seen.add(real)
+        try:
+            with open(os.path.join(lib, "steamapps", f"appmanifest_{int(appid)}.acf"), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    parts = line.strip().split('"')
+                    if len(parts) >= 4 and parts[1].lower() == "installdir":
+                        path = os.path.join(lib, "steamapps", "common", parts[3])
+                        return path if os.path.isdir(path) else None
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+# A game's own frame generation, shipped as DLLs next to the game: under Proton it shows real and
+# generated frames itself, so a limiter outside the game (e.g. Steam's) holds the frames on
+# screen, not the real ones. The plugins then point to the game's own frame limit.
+FRAME_GENERATION_FILES = {
+    "amd_fidelityfx_dx12.dll": "fsr", "amd_fidelityfx_loader_dx12.dll": "fsr",
+    "amd_fidelityfx_framegeneration_dx12.dll": "fsr", "ffx_frameinterpolation_x64.dll": "fsr",
+    "ffx_fsr3_x64.dll": "fsr", "amd_fidelityfx_vk.dll": "fsr", "libxess_fg.dll": "xess",
+}
+
+
+def _scan_game(appid):
+    """Anti-cheat and frame generation files in the game's folder (up to 3 levels deep), once a minute."""
+    appid = str(appid)
+    hit = _anti_cheat_cache.get(appid)
+    if hit and time.time() - hit[1] < 60:
+        return hit[0]
+    found = {"anti_cheat": False, "frame_generation": ""}
+    top = steam_install_dir(appid)
+    if top:
+        base = top.rstrip(os.sep).count(os.sep)
+        for root, dirs, files in os.walk(top):
+            if root.count(os.sep) - base >= 3:
+                dirs[:] = []
+            for n in dirs + files:
+                low = n.lower()
+                if low in ANTI_CHEAT_MARKERS:
+                    found["anti_cheat"] = True
+                if low in FRAME_GENERATION_FILES and not found["frame_generation"]:
+                    found["frame_generation"] = FRAME_GENERATION_FILES[low]
+    _anti_cheat_cache[appid] = (found, time.time())
+    return found
+
+
+def has_anti_cheat(appid):
+    """True if the game's folder (up to 3 levels deep) holds files of a known anti-cheat."""
+    return _scan_game(appid)["anti_cheat"]
+
+
+ANTI_CHEAT_OK_DIR = os.path.join(SHARED_DIR, "anti-cheat-ok")
+
+
+def anti_cheat_allowed(appid):
+    """The user allowed the plugins in this anti-cheat game (in any of them)."""
+    return os.path.exists(os.path.join(ANTI_CHEAT_OK_DIR, str(int(appid))))
+
+
+def anti_cheat_blocked(appid):
+    """The game uses anti-cheat and the user has not allowed the plugins in it: they leave it untouched."""
+    return has_anti_cheat(appid) and not anti_cheat_allowed(appid)
+
+
+def set_anti_cheat_allowed(appid, allowed):
+    path = os.path.join(ANTI_CHEAT_OK_DIR, str(int(appid)))
+    if allowed:
+        os.makedirs(ANTI_CHEAT_OK_DIR, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("Allowed although the game uses anti-cheat, at the user's own risk.\n")
+        _shared_own(os.path.dirname(SHARED_DIR), SHARED_DIR, ANTI_CHEAT_OK_DIR, path)
+    else:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def anti_cheat_allowed_games():
+    """The app ids of all anti-cheat games the user allowed."""
+    try:
+        return sorted(n for n in os.listdir(ANTI_CHEAT_OK_DIR) if n.isdigit())
+    except OSError:
+        return []
+
+
+def reset_anti_cheat():
+    """All anti-cheat games are left untouched again. Returns how many were allowed."""
+    games = anti_cheat_allowed_games()
+    for appid in games:
+        set_anti_cheat_allowed(appid, False)
+    return len(games)
+
+
+def game_frame_generation(appid):
+    """"fsr" or "xess" if the game ships its own frame generation as DLLs, else ""."""
+    return _scan_game(appid)["frame_generation"]
+# --- lumen-tools shared status (end) ---
+
+# ------------------------------------------------------------------------------------- settings
+
+HOME = decky.DECKY_USER_HOME
+CONF_DIR = os.path.join(HOME, ".config", "decky-mango-limiter")
+SETTINGS_FILE = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "settings.json")
+METHODS = ("early", "late")
+PLUGIN_ID = "mango-limiter"
+PLUGIN_NAME = "Decky Mango Limiter"
+
+# where a MangoHud Vulkan layer can be registered (implicit, enabled with MANGOHUD=1)
+LAYER_DIRS = [
+    "/usr/share/vulkan/implicit_layer.d",
+    "/etc/vulkan/implicit_layer.d",
+    "/usr/local/share/vulkan/implicit_layer.d",
+    os.path.join(HOME, ".local/share/vulkan/implicit_layer.d"),
+]
+
+
+def _deck_model():
+    """'lcd', 'oled' or None, from the DMI product name (Jupiter / Galileo)."""
+    try:
+        with open("/sys/devices/virtual/dmi/id/board_vendor", "r") as fh:
+            vendor = fh.read().strip()
+        with open("/sys/devices/virtual/dmi/id/product_name", "r") as fh:
+            product = fh.read().strip()
+    except OSError:
+        return None
+    if vendor != "Valve":
+        return None
+    return {"Jupiter": "lcd", "Galileo": "oled"}.get(product)
+
+
+def refresh_rates(model):
+    """The refresh rates of the Deck's built-in screen (LCD 40-60 Hz, OLED 45-90 Hz)."""
+    lo, hi = (45, 90) if model == "oled" else (40, 60)
+    return list(range(lo, hi + 1))
+
+
+def default_fps(model):
+    return 45 if model == "oled" else 40
+
+
+def valid_appid(appid):
+    appid = str(appid).strip()
+    if not appid.isdigit():
+        raise ValueError(f"not an app id: {appid!r}")
+    return str(int(appid))
+
+
+def mangohud_layer():
+    """The manifest of an installed MangoHud Vulkan layer, or None."""
+    for d in LAYER_DIRS:
+        try:
+            for f in sorted(os.listdir(d)):
+                if "mangohud" in f.lower() and f.endswith(".json"):
+                    return os.path.join(d, f)
+        except OSError:
+            continue
+    return None
+
+
+def _chown_user(*paths):
+    """Decky may run the backend as root: files in the user's home belong to the user."""
+    if os.geteuid() != 0:
+        return
+    try:
+        st = os.stat(HOME)
+    except OSError:
+        return
+    for p in paths:
+        try:
+            os.chown(p, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+
+
+def _clean(s, model):
+    """A complete, valid settings entry (enabled, fps, method)."""
+    s = s if isinstance(s, dict) else {}
+    try:
+        fps = int(round(float(s.get("fps", default_fps(model)))))
+    except (TypeError, ValueError):
+        fps = default_fps(model)
+    method = s.get("method") if s.get("method") in METHODS else "early"
+    return {"enabled": bool(s.get("enabled", False)), "fps": max(10, min(fps, 240)), "method": method}
+
+
+def conf_path(appid):
+    return os.path.join(CONF_DIR, f"{valid_appid(appid)}.conf")
+
+
+def launch_part(appid):
+    """What the frontend puts in front of %command% in the game's launch options."""
+    return f"MANGOHUD=1 MANGOHUD_CONFIGFILE={conf_path(appid)}"
+
+
+def conf_text(name, limit, method):
+    return (
+        f"# Decky Mango Limiter - {name}\n"
+        "# Written by the plugin (changes here are overwritten). fps_limit=0: no limit.\n"
+        "no_display\n"
+        f"fps_limit={int(limit)}\n"
+        f"fps_limit_method={method}\n"
+    )
+
+
+def write_in_place(path, text):
+    """Writes the file in place (not by replacing it): MangoHud watches it for changes."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            if fh.read() == text:
+                return False
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    _chown_user(os.path.dirname(path), path)
+    return True
+
+
+def frame_generation_by(appid):
+    """Decky Smooth Frames or LS Deck generating frames in this game: they limit it themselves."""
+    for g in shared_game(PLUGIN_ID, appid):
+        if g.get("frame_generation"):
+            return g.get("name") or g.get("plugin")
+    return None
+
+
+class Store:
+    """settings.json: {"global": {...}, "games": {appid: {...}}, "attached": {appid: name}}.
+    "games" holds per-game profiles; "attached" the games whose launch options carry the limiter."""
+
+    def __init__(self, model=None):
+        self.model = model
+        self.data = {"global": _clean({}, model), "games": {}, "attached": {}}
+
+    def load(self):
+        try:
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (OSError, ValueError):
+            raw = {}
+        self.data["global"] = _clean(raw.get("global"), self.model)
+        self.data["games"] = {}
+        for appid, g in (raw.get("games") or {}).items():
+            if str(appid).isdigit() and isinstance(g, dict):
+                self.data["games"][str(appid)] = {**_clean(g, self.model), "name": str(g.get("name") or "")}
+        self.data["attached"] = {str(a): str(n) for a, n in (raw.get("attached") or {}).items() if str(a).isdigit()}
+
+    def save(self):
+        os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
+        tmp = SETTINGS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(self.data, fh, indent=2)
+        os.replace(tmp, SETTINGS_FILE)
+
+    # --- what applies to a game
+    def effective(self, appid):
+        g = self.data["games"].get(appid)
+        return {**(g if g else self.data["global"]), "profile": bool(g)}
+
+    def game_view(self, appid, name=""):
+        appid = valid_appid(appid)
+        e = self.effective(appid)
+        name = name or (self.data["games"].get(appid) or {}).get("name") or self.data["attached"].get(appid, "")
+        return {"appid": appid, "name": name, "enabled": e["enabled"], "fps": e["fps"], "method": e["method"],
+                "profile": e["profile"], "attached": appid in self.data["attached"], "part": launch_part(appid)}
+
+    def limit_for(self, appid):
+        """(fps limit written into the game's MangoHud file, why it is 0)."""
+        e = self.effective(appid)
+        if not running():
+            return 0, "plugin_off"
+        if not e["enabled"]:
+            return 0, "off"
+        if anti_cheat_blocked(appid):
+            return 0, "anti_cheat"
+        if frame_generation_by(appid):
+            return 0, "frame_generation"
+        return e["fps"], ""
+
+    # --- writing
+    def write_configs(self):
+        """Every attached game's MangoHud file, and the shared status for the other plugins."""
+        games = {}
+        for appid, name in self.data["attached"].items():
+            limit, _ = self.limit_for(appid)
+            write_in_place(conf_path(appid), conf_text(name or appid, limit, self.effective(appid)["method"]))
+            if limit > 0:
+                games[appid] = {"frame_generation": False, "limit": limit, "output": limit}
+        shared_write(PLUGIN_ID, PLUGIN_NAME, games)
+
+    def release_all(self):
+        """No limit in any game (the plugin stops): fps_limit=0 everywhere."""
+        for appid, name in self.data["attached"].items():
+            try:
+                write_in_place(conf_path(appid), conf_text(name or appid, 0, self.effective(appid)["method"]))
+            except OSError:
+                pass
+
+
+_RUNNING = {"on": False}
+
+
+def running():
+    return _RUNNING["on"]
+
+
+# ------------------------------------------------------------------------------------- live state
+
+def game_processes(appid):
+    """Process ids of the game (Steam starts it with SteamAppId / SteamGameId set)."""
+    keys = (f"SteamAppId={appid}".encode(), f"SteamGameId={appid}".encode())
+    pids = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/environ", "rb") as fh:
+                env = fh.read().split(b"\0")
+        except OSError:
+            continue
+        if any(k in env for k in keys):
+            pids.append(int(d))
+    return pids
+
+
+def mangohud_loaded(pids):
+    """Whether one of the game's processes has the MangoHud layer loaded."""
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/maps", "r", errors="replace") as fh:
+                if "libMangoHud" in fh.read():
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+# ------------------------------------------------------------------------------------- plugin
+
+class Plugin:
+    store: Store
+
+    async def _main(self):
+        self.model = _deck_model()
+        self.store = Store(self.model)
+        self.store.load()
+        _RUNNING["on"] = True
+        try:
+            os.makedirs(CONF_DIR, exist_ok=True)
+            _chown_user(CONF_DIR)
+            self.store.write_configs()
+        except Exception as err:  # noqa: BLE001
+            decky.logger.error(f"startup write failed: {err}")
+        self.task = asyncio.get_running_loop().create_task(self._beat())
+        decky.logger.info("Decky Mango Limiter ready")
+
+    async def _beat(self):
+        """Every 2 s: the MangoHud files follow the settings, anti-cheat allowances and what the
+        other plugins do; the shared status tells them where the Mango Limiter limits."""
+        while True:
+            await asyncio.sleep(2)
+            try:
+                await self._run(self.store.write_configs)
+            except Exception as err:  # noqa: BLE001
+                decky.logger.error(f"update: {err}")
+
+    async def _unload(self):
+        task = getattr(self, "task", None)
+        if task:
+            task.cancel()
+        _RUNNING["on"] = False
+        try:
+            self.store.release_all()  # without the plugin no game is limited
+        except Exception as err:  # noqa: BLE001
+            decky.logger.error(f"release: {err}")
+        shared_remove(PLUGIN_ID)
+
+    async def _uninstall(self):
+        # Also called on updates, so the settings stay. Games keep the launch option until
+        # "Remove from all games"; their MangoHud files say fps_limit=0 (see _unload).
+        shared_remove(PLUGIN_ID)
+
+    async def _run(self, fn, *args):
+        return await asyncio.get_running_loop().run_in_executor(None, fn, *args)
+
+    def _save_and_write(self):
+        self.store.save()
+        self.store.write_configs()
+
+    # --- information
+    async def get_info(self) -> dict:
+        layer = await self._run(mangohud_layer)
+        return {"model": self.model, "refresh_rates": refresh_rates(self.model), "default_fps": default_fps(self.model),
+                "layer": layer, "conf_dir": CONF_DIR}
+
+    # --- global settings
+    async def get_global(self) -> dict:
+        return dict(self.store.data["global"])
+
+    async def set_global(self, enabled: bool, fps: float, method: str) -> dict:
+        self.store.data["global"] = _clean({"enabled": enabled, "fps": fps, "method": method}, self.model)
+        await self._run(self._save_and_write)
+        return dict(self.store.data["global"])
+
+    # --- one game
+    async def get_game(self, appid: str, name: str = "") -> dict:
+        return self.store.game_view(appid, name)
+
+    async def set_game(self, appid: str, name: str, enabled: bool, fps: float, method: str) -> dict:
+        appid = valid_appid(appid)
+        self.store.data["games"][appid] = {**_clean({"enabled": enabled, "fps": fps, "method": method}, self.model),
+                                           "name": name}
+        await self._run(self._save_and_write)
+        return self.store.game_view(appid, name)
+
+    async def own_profile(self, appid: str, name: str) -> dict:
+        """The game gets its own settings, starting from the global ones."""
+        appid = valid_appid(appid)
+        g = self.store.data["global"]
+        return await self.set_game(appid, name, g["enabled"], g["fps"], g["method"])
+
+    async def delete_profile(self, appid: str) -> dict:
+        appid = valid_appid(appid)
+        self.store.data["games"].pop(appid, None)
+        await self._run(self._save_and_write)
+        return self.store.game_view(appid)
+
+    async def attached(self, appid: str, name: str, on: bool) -> dict:
+        """The frontend added (on) or removed the limiter's launch option for this game."""
+        appid = valid_appid(appid)
+        if on:
+            self.store.data["attached"][appid] = name or self.store.data["attached"].get(appid, "")
+        else:
+            self.store.data["attached"].pop(appid, None)
+            try:
+                os.remove(conf_path(appid))
+            except OSError:
+                pass
+        await self._run(self._save_and_write)
+        return self.store.game_view(appid, name)
+
+    async def attached_games(self) -> dict:
+        return dict(self.store.data["attached"])
+
+    async def get_live(self, appid: str) -> dict:
+        appid = valid_appid(appid)
+        pids = await self._run(game_processes, appid)
+        limit, why = self.store.limit_for(appid)
+        return {
+            "running": bool(pids),
+            "loaded": await self._run(mangohud_loaded, pids) if pids else False,
+            "limit": limit,
+            "why": why,
+            "anti_cheat": await self._run(has_anti_cheat, appid),
+            "anti_cheat_ok": await self._run(anti_cheat_allowed, appid),
+            "frame_generation_by": await self._run(frame_generation_by, appid),
+        }
+
+    # --- anti-cheat (shared with the other lumen-tools plugins)
+    async def set_anti_cheat_allowed(self, appid: str, allow: bool) -> bool:
+        appid = valid_appid(appid)
+        await self._run(set_anti_cheat_allowed, appid, bool(allow))
+        await self._run(self.store.write_configs)
+        return await self._run(anti_cheat_allowed, appid)
+
+    async def anti_cheat_allowed_count(self) -> int:
+        return len(await self._run(anti_cheat_allowed_games))
+
+    async def reset_anti_cheat(self) -> int:
+        n = await self._run(reset_anti_cheat)
+        await self._run(self.store.write_configs)
+        return n

@@ -1,0 +1,559 @@
+// Decky Mango Limiter - Decky frontend.
+// Limits games with MangoHud's own frame limiter (early or late), with global and per-game settings.
+// Launch-option helpers adapted from Decky Smooth Frames (same author).
+import {
+  ButtonItem,
+  DropdownItem,
+  PanelSection,
+  PanelSectionRow,
+  Router,
+  SliderField,
+  ToggleField,
+  staticClasses,
+} from "@decky/ui";
+import { callable, definePlugin, toaster } from "@decky/api";
+import { useEffect, useRef, useState } from "react";
+import { MdSpeed } from "react-icons/md";
+
+// ---------------------------------------------------------------------------------------------
+// backend
+// ---------------------------------------------------------------------------------------------
+
+type Method = "early" | "late";
+
+interface Info {
+  model: "lcd" | "oled" | null;
+  refresh_rates: number[];
+  default_fps: number;
+  layer: string | null; // the MangoHud layer's manifest, null if MangoHud is not installed
+}
+
+interface Settings {
+  enabled: boolean;
+  fps: number;
+  method: Method;
+}
+
+// The settings a game runs with: its own profile, or the global settings if it has none.
+interface Game extends Settings {
+  appid: string;
+  name: string;
+  profile: boolean;
+  attached: boolean; // the game's launch options carry the limiter
+  part: string; // what goes in front of %command%
+}
+
+interface Live {
+  running: boolean;
+  loaded: boolean; // MangoHud is loaded in the game
+  limit: number; // the limit in the game's MangoHud file now (0: none)
+  why: "" | "off" | "anti_cheat" | "frame_generation" | "plugin_off";
+  anti_cheat: boolean;
+  anti_cheat_ok: boolean;
+  frame_generation_by: string | null;
+}
+
+const getInfo = callable<[], Info>("get_info");
+const getGlobal = callable<[], Settings>("get_global");
+const setGlobal = callable<[enabled: boolean, fps: number, method: Method], Settings>("set_global");
+const getGame = callable<[appid: string, name: string], Game>("get_game");
+const setGame = callable<[appid: string, name: string, enabled: boolean, fps: number, method: Method], Game>("set_game");
+const ownProfile = callable<[appid: string, name: string], Game>("own_profile");
+const deleteProfile = callable<[appid: string], Game>("delete_profile");
+const setAttached = callable<[appid: string, name: string, on: boolean], Game>("attached");
+const attachedGames = callable<[], Record<string, string>>("attached_games");
+const getLive = callable<[appid: string], Live>("get_live");
+const setAntiCheatAllowed = callable<[appid: string, allow: boolean], boolean>("set_anti_cheat_allowed");
+const antiCheatAllowedCount = callable<[], number>("anti_cheat_allowed_count");
+const resetAntiCheat = callable<[], number>("reset_anti_cheat");
+
+// ---------------------------------------------------------------------------------------------
+// Steam launch options
+// ---------------------------------------------------------------------------------------------
+
+const SHORTCUT_APP_TYPE = 1073741824;
+
+interface RunningApp {
+  appid: string;
+  name: string;
+}
+
+function currentApp(): RunningApp | null {
+  const app = Router.MainRunningApp;
+  if (!app || !app.appid) return null;
+  return { appid: String(app.appid), name: app.display_name || `App ${app.appid}` };
+}
+
+function appName(appid: string): string {
+  try {
+    return appStore.GetAppOverviewByAppID(Number(appid))?.display_name || `App ${appid}`;
+  } catch {
+    return `App ${appid}`;
+  }
+}
+
+function isShortcut(appid: string): boolean {
+  try {
+    return Number(appStore.GetAppOverviewByAppID(Number(appid))?.app_type) === SHORTCUT_APP_TYPE;
+  } catch {
+    return false;
+  }
+}
+
+function readLaunchOptions(appid: string, shortcut: boolean): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let reg: { unregister: () => void } | null = null;
+    const finish = (value: string | null, err?: string) => {
+      if (done) return;
+      done = true;
+      // the callback may fire synchronously, before `reg` is assigned
+      setTimeout(() => reg?.unregister(), 0);
+      if (value === null) reject(new Error(err ?? "Could not read launch options"));
+      else resolve(value);
+    };
+    reg = SteamClient.Apps.RegisterForAppDetails(Number(appid), (details) => {
+      const opts = shortcut ? details?.strShortcutLaunchOptions : details?.strLaunchOptions;
+      finish(opts ?? "");
+    });
+    setTimeout(() => finish(null, "Timed out reading launch options"), 4000);
+  });
+}
+
+function writeLaunchOptions(appid: string, shortcut: boolean, value: string) {
+  if (shortcut) SteamClient.Apps.SetShortcutLaunchOptions(Number(appid), value);
+  else SteamClient.Apps.SetAppLaunchOptions(Number(appid), value);
+}
+
+// "MANGOHUD=1 MANGOHUD_CONFIGFILE=<…/decky-mango-limiter/…conf>" in front of %command%
+const PART_RE = /\s*MANGOHUD=1\s+MANGOHUD_CONFIGFILE=\S*decky-mango-limiter\S*/g;
+
+function stripPart(opts: string): string {
+  let out = opts.replace(PART_RE, " ").replace(/\s{2,}/g, " ").trim();
+  if (out === "%command%") out = "";
+  return out;
+}
+
+function addPart(opts: string, part: string): string {
+  const clean = stripPart(opts);
+  if (clean.includes("%command%")) return clean.replace("%command%", `${part} %command%`);
+  return clean ? `${part} %command% ${clean}` : `${part} %command%`;
+}
+
+// Adds or removes the limiter in the game's launch options; tells the backend. true if it worked.
+async function applyLaunchOptions(appid: string, name: string, part: string, on: boolean): Promise<boolean> {
+  const shortcut = isShortcut(appid);
+  const before = await readLaunchOptions(appid, shortcut);
+  const next = on ? addPart(before, part) : stripPart(before);
+  if (next !== before) writeLaunchOptions(appid, shortcut, next);
+  await new Promise((r) => setTimeout(r, 400));
+  const after = await readLaunchOptions(appid, shortcut);
+  const ok = after.includes("decky-mango-limiter") === on;
+  if (ok) await setAttached(appid, name, on);
+  return ok;
+}
+
+// A game that should be limited gets the launch option (MangoHud loads only at game start).
+async function ensureAttached(appid: string, name: string): Promise<Game | null> {
+  const g = await getGame(appid, name);
+  if (!g.enabled || g.attached) return g;
+  const live = await getLive(appid);
+  if (live.anti_cheat && !live.anti_cheat_ok) return g;
+  if (await applyLaunchOptions(appid, name, g.part, true)) return await getGame(appid, name);
+  return g;
+}
+
+// ---------------------------------------------------------------------------------------------
+// which frame rates fit which refresh rates
+// ---------------------------------------------------------------------------------------------
+
+function fits(fps: number, hz: number): boolean {
+  if (fps <= 0 || hz <= 0 || fps > hz * 1.005) return false;
+  const n = hz / fps;
+  const r = Math.round(n);
+  return r >= 1 && r <= 12 && Math.abs(n - r) / r < 0.005;
+}
+
+// ---------------------------------------------------------------------------------------------
+// UI
+// ---------------------------------------------------------------------------------------------
+
+const TONE = { green: "#5ba32b", yellow: "#d6a01d", red: "#d9453a", grey: "#8b929a" };
+
+function Note({ children, color }: { children: React.ReactNode; color?: string }) {
+  return <div style={{ fontSize: "12px", lineHeight: "16px", color: color ?? "#b8bcbf", padding: "2px 0" }}>{children}</div>;
+}
+
+// A box the user must not miss.
+function Warning({ tone, title, children }: { tone: "red" | "yellow"; title: string; children?: React.ReactNode }) {
+  return (
+    <div
+      style={{
+        border: `2px solid ${TONE[tone]}`,
+        background: tone === "red" ? "rgba(217, 69, 58, 0.18)" : "rgba(214, 160, 29, 0.18)",
+        borderRadius: "6px",
+        padding: "8px 10px",
+        margin: "4px 0",
+      }}
+    >
+      <div style={{ fontSize: "14px", fontWeight: 700, color: "#ffffff", marginBottom: "4px" }}>⚠ {title}</div>
+      <div style={{ fontSize: "12px", lineHeight: "16px", color: "#e6e8ea" }}>{children}</div>
+    </div>
+  );
+}
+
+// Steam's own frame limit must be off; Steam sets only the refresh rate (the box names the ones that fit).
+function SteamLimitHint({ fps, rates }: { fps: number; rates: number[] }) {
+  const fitting = rates.filter((r) => fits(fps, r)).sort((a, b) => b - a).slice(0, 2);
+  return (
+    <Warning tone="yellow" title="Turn off Steam's frame limit">
+      Open … → Performance and turn on <b>Disable Frame Limit</b>: two limiters work against each other. Turn off the game's
+      own frame limit as well.{" "}
+      {fitting.length > 0
+        ? `In Steam's Performance menu set only the Refresh Rate: ${fitting.join(" or ")} Hz for ${fps} FPS.`
+        : `${fps} FPS fit none of the Deck's refresh rates, so frames can't look even: choose another frame rate.`}
+    </Warning>
+  );
+}
+
+const METHOD_OPTIONS = [
+  { data: "early" as Method, label: "Early – smoothest" },
+  { data: "late" as Method, label: "Late – lowest latency" },
+];
+
+// Games with anti-cheat the user allowed (in any lumen-tools plugin): one button ignores them all again.
+function AntiCheatReset() {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    antiCheatAllowedCount().then(setCount).catch(() => {});
+  }, []);
+  if (count === 0) return null;
+  return (
+    <PanelSection title="Anti-Cheat">
+      <PanelSectionRow>
+        <Note>
+          {count === 1 ? "1 game with anti-cheat is" : `${count} games with anti-cheat are`} allowed, at your own risk (also in
+          the other lumen-tools plugins).
+        </Note>
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ButtonItem layout="below" onClick={() => resetAntiCheat().then(() => setCount(0))}>
+          Ignore all anti-cheat games again
+        </ButtonItem>
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
+// Takes the limiter out of the launch options of every game it was added to.
+function RemoveEverywhere() {
+  const [busy, setBusy] = useState(false);
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    attachedGames().then((g) => setCount(Object.keys(g).length)).catch(() => {});
+  }, []);
+  if (count === 0) return null;
+  return (
+    <PanelSection>
+      <PanelSectionRow>
+        <ButtonItem
+          layout="below"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            const games = await attachedGames();
+            let failed = 0;
+            for (const [appid, name] of Object.entries(games)) {
+              try {
+                if (!(await applyLaunchOptions(appid, name, "", false))) failed++;
+              } catch {
+                failed++;
+              }
+            }
+            toaster.toast({
+              title: "Decky Mango Limiter",
+              body: failed ? `Removed, except from ${failed} game(s).` : "Removed from every game's launch options.",
+            });
+            setCount(failed);
+            setBusy(false);
+          }}
+        >
+          Remove from all games ({count})
+        </ButtonItem>
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <Note>Before uninstalling the plugin: takes the limiter out of the launch options again.</Note>
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
+function Content() {
+  const [info, setInfo] = useState<Info | null>(null);
+  const [global, setGlobalState] = useState<Settings | null>(null);
+  const [app, setApp] = useState<RunningApp | null>(currentApp());
+  const [game, setGameState] = useState<Game | null>(null);
+  const [live, setLive] = useState<Live | null>(null);
+  const [busy, setBusy] = useState(false);
+  const saveTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    getInfo().then(setInfo);
+    getGlobal().then(setGlobalState);
+    const t = window.setInterval(
+      () =>
+        setApp((prev) => {
+          const a = currentApp();
+          return prev?.appid === a?.appid ? prev : a;
+        }),
+      1000,
+    );
+    return () => window.clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    setGameState(null);
+    setLive(null);
+    if (!app) return;
+    getGame(app.appid, app.name).then(setGameState);
+  }, [app?.appid]);
+
+  useEffect(() => {
+    if (!app) return;
+    let stop = false;
+    const poll = async () => {
+      const l = await getLive(app.appid);
+      if (!stop) setLive(l);
+    };
+    poll();
+    const t = window.setInterval(poll, 2000);
+    return () => {
+      stop = true;
+      window.clearInterval(t);
+    };
+  }, [app?.appid]);
+
+  if (!info || !global)
+    return (
+      <PanelSection>
+        <PanelSectionRow>
+          <Note>Loading…</Note>
+        </PanelSectionRow>
+      </PanelSection>
+    );
+
+  const rates = info.refresh_rates;
+  const maxFps = rates[rates.length - 1];
+
+  // Like Steam's Performance menu: the controls edit the global settings, or, with "Use per-game
+  // profile" on, the running game's own profile. Changes apply at once (MangoHud re-reads its file).
+  const perGame = !!app && !!game && game.profile;
+  const current: Settings = perGame && game ? game : global;
+  const save = (s: Settings, now = false) => {
+    if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    if (perGame && app && game) setGameState({ ...game, ...s });
+    else setGlobalState(s);
+    const doSave = async () => {
+      if (perGame && app) setGameState(await setGame(app.appid, app.name, s.enabled, s.fps, s.method));
+      else {
+        setGlobalState(await setGlobal(s.enabled, s.fps, s.method));
+        if (app) setGameState(await getGame(app.appid, app.name));
+      }
+      // turning the limit on while a game runs: the game gets the launch option now
+      if (app && s.enabled) {
+        const g = await ensureAttached(app.appid, app.name);
+        if (g) setGameState(g);
+      }
+    };
+    if (now) doSave();
+    else saveTimer.current = window.setTimeout(doSave, 300);
+  };
+
+  const run = async (f: () => Promise<Game>) => {
+    setBusy(true);
+    try {
+      setGameState(await f());
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const settingsSection = (
+    <PanelSection>
+      {app && game && (
+        <PanelSectionRow>
+          <ToggleField
+            label="Use per-game profile"
+            description={perGame ? `Settings for ${app.name} only.` : `${app.name} uses the global settings.`}
+            checked={perGame}
+            disabled={busy}
+            onChange={(on: boolean) => run(() => (on ? ownProfile(app.appid, app.name) : deleteProfile(app.appid)))}
+          />
+        </PanelSectionRow>
+      )}
+      <PanelSectionRow>
+        <ToggleField
+          label="Limit frame rate"
+          description={perGame && app ? app.name : "Global"}
+          checked={current.enabled}
+          onChange={(on: boolean) => save({ ...current, enabled: on }, true)}
+        />
+      </PanelSectionRow>
+      {current.enabled && (
+        <>
+          <PanelSectionRow>
+            <SliderField
+              label="Frame rate"
+              value={current.fps}
+              min={20}
+              max={maxFps}
+              step={1}
+              showValue
+              onChange={(v: number) => save({ ...current, fps: v })}
+            />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <DropdownItem
+              label="Method"
+              rgOptions={METHOD_OPTIONS}
+              selectedOption={current.method}
+              onChange={(o: { data: Method }) => save({ ...current, method: o.data }, true)}
+            />
+          </PanelSectionRow>
+        </>
+      )}
+    </PanelSection>
+  );
+
+  const noMango = !info.layer && (
+    <PanelSectionRow>
+      <Warning tone="red" title="MangoHud is not installed">
+        This plugin limits with MangoHud's Vulkan layer, and none was found on this system. Without it, games run without a
+        limit.
+      </Warning>
+    </PanelSectionRow>
+  );
+
+  if (!app || !game)
+    return (
+      <>
+        {settingsSection}
+        <PanelSection>
+          {noMango}
+          {global.enabled && (
+            <PanelSectionRow>
+              <SteamLimitHint fps={global.fps} rates={rates} />
+            </PanelSectionRow>
+          )}
+          <PanelSectionRow>
+            <Note>
+              A game gets the limiter when it starts with the limit on; it applies from that game's next start. After that,
+              changes apply at once.
+            </Note>
+          </PanelSectionRow>
+        </PanelSection>
+        <AntiCheatReset />
+        <RemoveEverywhere />
+      </>
+    );
+
+  const acBlocked = !!live?.anti_cheat && !live.anti_cheat_ok;
+  const limiting = !!live && live.limit > 0;
+
+  return (
+    <>
+      {settingsSection}
+
+      <PanelSection title={app.name}>
+        {noMango}
+        {live?.anti_cheat && (
+          <>
+            <PanelSectionRow>
+              {live.anti_cheat_ok ? (
+                <Note color={TONE.yellow}>This game uses anti-cheat. You allowed the limiter in it, at your own risk.</Note>
+              ) : (
+                <Warning tone="red" title="This game uses anti-cheat">
+                  The Mango Limiter ignores it. MangoHud runs inside the game, and an anti-cheat could take that for a cheat
+                  and ban the account, above all in online games.
+                </Warning>
+              )}
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ButtonItem
+                layout="below"
+                onClick={async () => {
+                  const ok = await setAntiCheatAllowed(app.appid, !live.anti_cheat_ok);
+                  setLive({ ...live, anti_cheat_ok: ok });
+                  if (ok) {
+                    const g = await ensureAttached(app.appid, app.name);
+                    if (g) setGameState(g);
+                  }
+                }}
+              >
+                {live.anti_cheat_ok ? "Ignore this game again" : "Limit anyway (at your own risk)"}
+              </ButtonItem>
+            </PanelSectionRow>
+          </>
+        )}
+        {live?.frame_generation_by && (
+          <PanelSectionRow>
+            <Note color={TONE.green}>
+              <b>{live.frame_generation_by}</b> generates frames in this game and limits its real frames itself, so the Mango
+              Limiter steps back here.
+            </Note>
+          </PanelSectionRow>
+        )}
+        {game.enabled && !acBlocked && !live?.frame_generation_by && (
+          <PanelSectionRow>
+            {!game.attached ? (
+              <Note color={TONE.yellow}>Setting up… (the limiter is added to this game's launch options)</Note>
+            ) : live?.running && !live.loaded ? (
+              <Note color={TONE.yellow}>
+                <b>Restart {app.name} once:</b> MangoHud loads when the game starts. From then on, changes apply at once.
+              </Note>
+            ) : limiting && live?.loaded ? (
+              <Note color={TONE.green}>
+                Limited by MangoHud: {live.limit} FPS, {game.method === "early" ? "Early (smoothest)" : "Late (lowest latency)"}.
+              </Note>
+            ) : null}
+          </PanelSectionRow>
+        )}
+        {limiting && (
+          <PanelSectionRow>
+            <SteamLimitHint fps={live!.limit} rates={rates} />
+          </PanelSectionRow>
+        )}
+      </PanelSection>
+      <AntiCheatReset />
+      <RemoveEverywhere />
+    </>
+  );
+}
+
+export default definePlugin(() => {
+  // A game that starts with the limit on gets the launch option (it applies from its next start).
+  const reg = (window as any).SteamClient?.GameSessions?.RegisterForAppLifetimeNotifications?.(
+    async (n: { unAppID: number; bRunning: boolean }) => {
+      if (!n?.bRunning || !n.unAppID) return;
+      const appid = String(n.unAppID);
+      const name = appName(appid);
+      try {
+        const before = await getGame(appid, name);
+        const after = await ensureAttached(appid, name);
+        if (!before.attached && after?.attached)
+          toaster.toast({ title: "Decky Mango Limiter", body: `Set up for ${name}: limited from its next start.` });
+      } catch {
+        /* the game runs without the limiter */
+      }
+    },
+  );
+  return {
+    name: "Decky Mango Limiter",
+    titleView: <div className={staticClasses.Title}>Mango Limiter</div>,
+    content: <Content />,
+    icon: <MdSpeed />,
+    onDismount() {
+      reg?.unregister?.();
+    },
+  };
+});

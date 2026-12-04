@@ -1,0 +1,60 @@
+# Decky Mango Limiter
+
+A frame rate limiter for the Steam Deck that uses **MangoHud's own limiter**:
+
+- **Early** waits right before a frame is shown: the flattest frame times (like RTSS' *front edge sync*).
+- **Late** waits right after it: the lowest input latency.
+
+Laid out like Steam's Performance menu: **Limit frame rate** (global, for every game), the frame rate,
+the method, and **Use per-game profile** while a game runs. Changes apply while the game runs.
+
+## How it works
+
+The plugin adds one part to a game's launch options when the game starts with the limit on:
+
+```
+MANGOHUD=1 MANGOHUD_CONFIGFILE=~/.config/decky-mango-limiter/<appid>.conf %command%
+```
+
+MangoHud's Vulkan layer then loads into the game (from the game's next start) and reads that file:
+`fps_limit`, `fps_limit_method` (early/late) and `no_display`, so Steam's own performance overlay stays
+as it is. MangoHud watches the file and re-reads it when it changes: the plugin rewrites it whenever you
+change a setting, so no restart is needed after the first one.
+
+MangoHud is **not** bundled: the plugin uses the MangoHud Vulkan layer installed on the system and says
+so when none is found. Vulkan games (and Proton games through DXVK / VKD3D-Proton) are covered.
+
+## Turn off other limiters
+
+Steam's own frame limit counts against this one: in Steam's Performance menu turn on **Disable Frame
+Limit** and set only the **Refresh Rate** there; the plugin names the rates that fit your frame rate
+(e.g. 40 Hz for 40 FPS). Turn off the game's own limit as well.
+
+## Works with the other lumen-tools plugins
+
+Decky Mango Limiter, Steadyframe Limiter, Decky Smooth Frames, LS Deck and DeckGlass tell each other what
+they do in which game (`~/.local/share/lumen-tools/deck`). Where Smooth Frames or LS Deck generate
+frames, they limit the real frames themselves and the Mango Limiter steps back (`fps_limit=0`) in that
+game; where the Mango Limiter limits, Steadyframe steps back.
+
+## Anti-cheat
+
+Games with anti-cheat files in their folder (EasyAntiCheat, BattlEye, …) are left untouched: MangoHud
+runs inside the game. **Limit anyway (at your own risk)** allows one game; the choice is shared with the
+other lumen-tools plugins, and **Ignore all anti-cheat games again** takes every allowance back.
+
+## Uninstalling
+
+Press **Remove from all games** first: it takes the part out of every game's launch options. While the
+plugin is not running, the files say `fps_limit=0`, so games are never limited without it.
+
+## Credits
+
+- [MangoHud](https://github.com/flightlessmango/MangoHud) (MIT) does the limiting; it is used as
+  installed on the system, not bundled. Not affiliated with MangoHud or Valve.
+- Plugin framework: [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) and its plugin
+  template (BSD-3-Clause).
+
+## License
+
+BSD-3-Clause, see [LICENSE](LICENSE).

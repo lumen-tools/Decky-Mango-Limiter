@@ -1,0 +1,16 @@
+{
+  "name": "Decky Mango Limiter",
+  "author": "lumen-tools",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": [
+      "frame-limiter",
+      "fps",
+      "mangohud",
+      "performance"
+    ],
+    "description": "Frame rate limiter for the Steam Deck using MangoHud's own limiter: Early (smoothest frame times) or Late (lowest latency), global and per-game settings, changes apply while the game runs. Uses the MangoHud installed on the system; not affiliated with MangoHud or Valve.",
+    "image": ""
+  }
+}

@@ -1,0 +1,90 @@
+"""Tests the backend without a Steam Deck: a fake decky module, a temporary home.
+usage: python3 tests/test_backend.py"""
+import asyncio
+import importlib.util
+import os
+import sys
+import tempfile
+import types
+
+home = tempfile.mkdtemp()
+fake = types.ModuleType("decky")
+fake.DECKY_USER_HOME = home
+fake.DECKY_PLUGIN_SETTINGS_DIR = os.path.join(home, "settings")
+fake.logger = types.SimpleNamespace(info=print, error=print, warning=print)
+sys.modules["decky"] = fake
+spec = importlib.util.spec_from_file_location("main", os.path.join(os.path.dirname(__file__), "..", "main.py"))
+main = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(main)
+
+ok = True
+
+
+def check(cond, text):
+    global ok
+    print(("PASS " if cond else "FAIL ") + text)
+    ok = ok and bool(cond)
+
+
+def conf(appid):
+    with open(main.conf_path(appid)) as fh:
+        return fh.read()
+
+
+p = main.Plugin()
+asyncio.run(p._main())
+p.task.cancel()
+run = asyncio.run
+
+g = run(p.get_global())
+check(g == {"enabled": False, "fps": 40, "method": "early"}, "defaults: off, 40 FPS, early")
+check(main.launch_part("570") == f"MANGOHUD=1 MANGOHUD_CONFIGFILE={home}/.config/decky-mango-limiter/570.conf", "launch option part")
+
+run(p.set_global(True, 40, "early"))
+run(p.attached("570", "Dota 2", True))
+check("fps_limit=40\n" in conf("570") and "fps_limit_method=early\n" in conf("570") and "no_display\n" in conf("570"),
+      "attached game: MangoHud file with the global limit, early, no display")
+run(p.set_global(True, 30, "late"))
+check("fps_limit=30\n" in conf("570") and "fps_limit_method=late\n" in conf("570"), "global change reaches the game's file")
+run(p.own_profile("570", "Dota 2"))
+run(p.set_game("570", "Dota 2", True, 60, "early"))
+run(p.set_global(True, 40, "late"))
+check("fps_limit=60\n" in conf("570") and "fps_limit_method=early\n" in conf("570"), "per-game profile wins over global")
+run(p.delete_profile("570"))
+check("fps_limit=40\n" in conf("570"), "without the profile: global again")
+run(p.set_global(False, 40, "late"))
+check("fps_limit=0\n" in conf("570"), "limit off: fps_limit=0 (MangoHud stays loaded, no limit)")
+run(p.set_global(True, 40, "early"))
+
+# the file is changed in place (MangoHud watches it)
+ino = os.stat(main.conf_path("570")).st_ino
+run(p.set_global(True, 35, "early"))
+check(os.stat(main.conf_path("570")).st_ino == ino, "file written in place (same inode)")
+
+# anti-cheat: game folder with BattlEye
+lib = os.path.join(home, ".local/share/Steam/steamapps")
+os.makedirs(os.path.join(lib, "common/Game/BattlEye"))
+open(os.path.join(lib, "appmanifest_1238810.acf"), "w").write('"installdir" "Game"\n')
+run(p.attached("1238810", "Battlefield", True))
+check("fps_limit=0\n" in conf("1238810"), "anti-cheat game: no limit until allowed")
+run(p.set_anti_cheat_allowed("1238810", True))
+check("fps_limit=35\n" in conf("1238810"), "allowed: limited")
+check(run(p.reset_anti_cheat()) == 1 and "fps_limit=0\n" in conf("1238810"), "reset: ignored again")
+
+# another plugin generates frames in the game
+main.shared_write("smooth-frames", "Decky Smooth Frames", {"570": {"frame_generation": True, "limit": 30, "output": 60}})
+p.store.write_configs()
+check("fps_limit=0\n" in conf("570"), "frame generation by Smooth Frames: the Mango Limiter steps back")
+check(run(p.get_live("570"))["frame_generation_by"] == "Decky Smooth Frames", "live status names it")
+main.shared_remove("smooth-frames")
+p.store.write_configs()
+check("fps_limit=35\n" in conf("570"), "frame generation off again: limited again")
+mine = [d for d in main.shared_read("smooth-frames") if d.get("plugin") == "mango-limiter"]
+check(mine and mine[0]["games"].get("570", {}).get("limit") == 35, "shared status: Steadyframe sees where we limit")
+
+run(p._unload())
+check("fps_limit=0\n" in conf("570"), "plugin stops: no game is limited")
+run(p.attached("570", "Dota 2", False))
+check(not os.path.exists(main.conf_path("570")), "removed from a game: its file is deleted")
+print("ALL OK" if ok else "SOME FAILED")
+sys.exit(0 if ok else 1)
