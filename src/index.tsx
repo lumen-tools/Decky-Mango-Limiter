@@ -768,6 +768,17 @@ function Content() {
 
   const rates = info.refresh_rates;
   const maxFps = rates[rates.length - 1];
+  // Like Steam's own slider: only frame rates that fit a refresh rate of the Deck's screen (the
+  // Deck has no VRR). On the LCD Deck that leaves out 31-39 FPS. Not with an external display.
+  const allowed = Array.from({ length: maxFps - 19 }, (_, i) => 20 + i).filter((f) => fittingRefresh(f, rates) > 0);
+  const snapFps = (v: number, prev: number): number => {
+    if (live?.external || allowed.length === 0 || allowed.includes(v)) return v;
+    const up = allowed.find((f) => f > v);
+    const down = [...allowed].reverse().find((f) => f < v);
+    if (up === undefined) return down ?? v;
+    if (down === undefined) return up;
+    return v > prev ? up : down; // jump over the gap in the direction the slider moves
+  };
 
   // Like Steam's Performance menu: the controls edit the global settings, or, with "Use per-game
   // profile" on, the running game's own profile. Changes apply at once (MangoHud re-reads its file).
@@ -834,7 +845,7 @@ function Content() {
               max={maxFps}
               step={1}
               showValue
-              onChange={(v: number) => save({ ...current, fps: v })}
+              onChange={(v: number) => save({ ...current, fps: snapFps(v, current.fps) })}
             />
           </PanelSectionRow>
           <PanelSectionRow>
