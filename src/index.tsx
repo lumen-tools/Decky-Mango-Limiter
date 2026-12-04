@@ -348,6 +348,18 @@ let loggedSteamApi = false;
 let lastTarget = "";
 let lastSent = 0;
 let pendingLimit = 0;
+let waitLogged = "";
+
+// Steam's game id of a running app: the app id for Steam games, a 64-bit id for non-Steam shortcuts.
+function isRunningGame(gameId: string, appid: string): boolean {
+  if (!gameId || gameId === "0") return false;
+  if (gameId === appid) return true;
+  try {
+    return BigInt(gameId) === ((BigInt(appid) << 32n) | 0x02000000n);
+  } catch {
+    return false;
+  }
+}
 let pendingSince = 0;
 
 // Fills per_app of an update: Steam's frame limit off and the refresh rate. False if a setter is missing.
@@ -478,7 +490,20 @@ async function syncSteam() {
   // with VRR the screen follows the frame rate: no refresh rate to set
   const hz = perfState?.vrr ? 0 : fittingRefresh(t.limit, rates);
   // the profile Steam uses now: the game's own one, else the global one (Steam's menu does the same)
-  const profile = perfState?.profileGameId && perfState.profileGameId !== "0" ? perfState.profileGameId : perfState?.currentGameId || app.appid;
+  // Steam's state must be the running game's (right after a start it can still be Steam's own,
+  // game 769); else the change would land in the wrong profile. Steam reports it within seconds.
+  if (!perfState || !isRunningGame(perfState.currentGameId, app.appid)) {
+    const fresh = stateFromStore(); // Steam's own copy, in case its last report was missed
+    if (fresh) perfState = fresh;
+  }
+  if (!perfState || !isRunningGame(perfState.currentGameId, app.appid)) {
+    if (waitLogged !== app.appid) {
+      waitLogged = app.appid;
+      log(`Waiting for Steam's state of game ${app.appid} (it reports game ${perfState?.currentGameId || "none"})`);
+    }
+    return;
+  }
+  const profile = perfState.profileGameId && perfState.profileGameId !== "0" ? perfState.profileGameId : perfState.currentGameId;
   const key = `${app.appid}|${profile}|${t.limit}|${hz}`;
   // Sent once per game, profile, limit and refresh rate, and again whenever Steam's frame limit is
   // turned on or the refresh rate changed in Steam (at most every 5 s, in case Steam refuses).
@@ -490,20 +515,6 @@ async function syncSteam() {
   lastApplied = key;
   lastSent = Date.now();
   log(`State: ${perfState ? JSON.stringify(perfState) : "none yet"} -> profile ${profile}, ${t.limit} FPS, ${hz} Hz`);
-  // First like Steam's Performance menu itself: its store's setters (they also update the menu and
-  // the screen). Only without them a settings message of its own.
-  const store = perfStore();
-  if (typeof store?.SetFPSLimitEnabled === "function" && typeof store?.SetDisplayRefreshRateManualHz === "function") {
-    try {
-      store.SetFPSLimitEnabled(false);
-      if (sendHz > 0) store.SetDisplayRefreshRateManualHz(sendHz);
-      log(`Store: SetFPSLimitEnabled(false)${sendHz > 0 ? `, SetDisplayRefreshRateManualHz(${sendHz})` : ""}`);
-      checkSteam(sendHz);
-      return;
-    } catch (e) {
-      log(`Store setters failed: ${e}; sending a settings message instead`);
-    }
-  }
   let msg: string | null = null;
   try {
     msg = buildUpdate(profile, sendHz);
