@@ -543,9 +543,11 @@ async function syncSteam() {
     log(`Store knows game ${st.game} profile ${st.profile}`);
     if (isRunningGame(st.game, app.appid)) {
       try {
-        store.SetFPSLimitEnabled(false);
-        if (sendHz > 0) store.SetDisplayRefreshRateManualHz(sendHz);
-        log(`Store: SetFPSLimitEnabled(false)${sendHz > 0 ? `, SetDisplayRefreshRateManualHz(${sendHz})` : ""}`);
+        // exactly as Steam's menu: one change per message; the refresh rate setter takes
+        // (external display?, Hz), and the plugin only sets the Deck's own screen
+        if (perfState.fpsLimitEnabled) store.SetFPSLimitEnabled(false);
+        if (sendHz > 0 && perfState.hz !== sendHz) store.SetDisplayRefreshRateManualHz(false, sendHz);
+        log(`Store: ${perfState.fpsLimitEnabled ? "SetFPSLimitEnabled(false) " : ""}${sendHz > 0 && perfState.hz !== sendHz ? `SetDisplayRefreshRateManualHz(false, ${sendHz})` : "nothing to change"}`);
         checkSteam(sendHz);
         return;
       } catch (e) {
