@@ -528,7 +528,18 @@ def external_display():
     return False
 
 
+_x_env_cache = {"at": 0.0, "env": None}
+
+
 def _x_env():
+    """Cached for a minute (it scans /proc)."""
+    if _x_env_cache["env"] is None or time.time() - _x_env_cache["at"] > 60:
+        _x_env_cache["env"] = _x_env_scan()
+        _x_env_cache["at"] = time.time()
+    return _x_env_cache["env"]
+
+
+def _x_env_scan():
     """DISPLAY and XAUTHORITY of the running Steam client: gamescope's X server lets only clients
     with its key reach the root window, and Decky's backend does not have them in its environment."""
     env = dict(os.environ, DISPLAY=":0", LD_LIBRARY_PATH="")
@@ -562,6 +573,29 @@ def _xprop_root(atom):
         return None
     m = re.search(r"=\s*(\d+)", r.stdout)
     return int(m.group(1)) if r.returncode == 0 and m else None
+
+
+def _xprop_set_root(atom, value):
+    try:
+        r = subprocess.run(["xprop", "-root", "-f", atom, "32c", "-set", atom, str(int(value))],
+                           capture_output=True, text=True, env=_x_env(), timeout=5)
+        return r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def enforce_gamescope(hz):
+    """Makes gamescope follow what the plugin set in Steam: the refresh rate (0: leave it) and no
+    frame limit of its own (MangoHud limits). Steam takes the settings but does not always pass
+    them on to gamescope at once (seen on the Deck: Steam reported 60 Hz, gamescope stayed at 40)."""
+    done = []
+    refresh = _xprop_root("GAMESCOPE_DYNAMIC_REFRESH")
+    if hz and refresh is not None and refresh != hz and _xprop_set_root("GAMESCOPE_DYNAMIC_REFRESH", hz):
+        done.append(f"refresh {refresh} -> {hz}")
+    limit = _xprop_root("GAMESCOPE_FPS_LIMIT")
+    if limit and _xprop_set_root("GAMESCOPE_FPS_LIMIT", 0):
+        done.append(f"frame limit {limit} -> 0")
+    return done
 
 
 def gamescope_state():
@@ -745,6 +779,12 @@ class Plugin:
 
     async def gamescope_state(self) -> dict:
         return await self._run(gamescope_state)
+
+    async def enforce_gamescope(self, hz: int) -> list:
+        done = await self._run(enforce_gamescope, int(hz or 0))
+        if done:
+            decky.logger.info("gamescope set: %s", ", ".join(done))
+        return done
 
     async def plugins_running(self) -> list:
         """The other lumen-tools plugins that run now (their shared status is fresh)."""

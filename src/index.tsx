@@ -74,6 +74,7 @@ const log = (message: string) => {
   backendLog(message).catch(() => {});
 };
 const gamescopeState = callable<[], { refresh: number | null; fps_limit: number | null }>("gamescope_state");
+const enforceGamescope = callable<[hz: number], string[]>("enforce_gamescope");
 const steamTarget = callable<[appid: string], { limit: number; auto: boolean; external: boolean }>("steam_target");
 const setAntiCheatAllowed = callable<[appid: string, allow: boolean], boolean>("set_anti_cheat_allowed");
 const antiCheatAllowedCount = callable<[], number>("anti_cheat_allowed_count");
@@ -526,6 +527,9 @@ async function syncSteam() {
   }
   const profile = perfState.profileGameId && perfState.profileGameId !== "0" ? perfState.profileGameId : perfState.currentGameId;
   const key = `${app.appid}|${profile}|${t.limit}|${hz}`;
+  // gamescope (what really reaches the screen) follows Steam's settings only sometimes: checked on
+  // every round (every 2 s while a game is limited) and set directly where it differs
+  if (Date.now() - pendingSince >= 1500) enforceGamescope(hz).catch(() => {});
   // Sent once per game, profile, limit and refresh rate, and again whenever Steam's frame limit is
   // turned on or the refresh rate changed in Steam (at most every 5 s, in case Steam refuses).
   const drift = !!perfState && (perfState.fpsLimitEnabled || (hz > 0 && perfState.hz > 0 && perfState.hz !== hz));
