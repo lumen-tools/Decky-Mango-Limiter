@@ -532,6 +532,30 @@ async function syncSteam() {
   lastApplied = key;
   lastSent = Date.now();
   log(`State: ${perfState ? JSON.stringify(perfState) : "none yet"} -> profile ${profile}, ${t.limit} FPS, ${hz} Hz`);
+  // Like Steam's own Performance menu: through its store's setters. They pick the profile Steam
+  // uses (per game or global) and make Steam apply the change (the screen switches modes), which a
+  // settings message alone did not (Steam reported it, but the screen and the menu stayed). The
+  // store must know the running game first: it is fed Steam's latest report.
+  const store = perfStore();
+  if (typeof store?.SetFPSLimitEnabled === "function" && typeof store?.SetDisplayRefreshRateManualHz === "function") {
+    feedStore(store);
+    const st = storeGame(store);
+    log(`Store knows game ${st.game} profile ${st.profile}`);
+    if (isRunningGame(st.game, app.appid)) {
+      try {
+        store.SetFPSLimitEnabled(false);
+        if (sendHz > 0) store.SetDisplayRefreshRateManualHz(sendHz);
+        log(`Store: SetFPSLimitEnabled(false)${sendHz > 0 ? `, SetDisplayRefreshRateManualHz(${sendHz})` : ""}`);
+        checkSteam(sendHz);
+        return;
+      } catch (e) {
+        log(`Store setters failed: ${e}; sending a settings message instead`);
+      }
+    } else {
+      lastApplied = ""; // try again when the store knows the game
+      return;
+    }
+  }
   let msg: string | null = null;
   try {
     msg = buildUpdate(profile, sendHz);
@@ -557,8 +581,35 @@ async function syncSteam() {
   checkSteam(sendHz);
 }
 
+let lastStateRaw: ArrayBuffer | null = null;
+
+// The game and profile Steam's store knows (its menu works from them).
+function storeGame(store: any): { game: string; profile: string } {
+  try {
+    let o = store?.msgState;
+    if (o && typeof o.toObject === "function") o = o.toObject(false);
+    return { game: String(pick(o, "current_game_id") ?? ""), profile: String(pick(o, "active_profile_game_id") ?? "") };
+  } catch {
+    return { game: "", profile: "" };
+  }
+}
+
+// Steam creates its store lazily, and it may have missed Steam's reports: hand it the latest one
+// through its own handler, so its setters work on the running game's profile.
+function feedStore(store: any) {
+  if (!lastStateRaw || typeof store?.OnStateChanged !== "function" || !perfState) return;
+  if (storeGame(store).game === perfState.currentGameId) return;
+  try {
+    store.OnStateChanged(lastStateRaw);
+    log(`Store updated with Steam's report (game ${perfState.currentGameId})`);
+  } catch (e) {
+    log(`Updating the store failed: ${e}`);
+  }
+}
+
 function startSteamSync(rates: number[]) {
   fallbackRates = rates;
+  perfStore(); // let Steam create its store now, so it follows Steam's reports from the start
   const api = perfApi();
   try {
     perfReg =
@@ -566,6 +617,7 @@ function startSteamSync(rates: number[]) {
         try {
           const s = readState(data);
           if (s) {
+            lastStateRaw = data;
             const line = `game ${s.currentGameId} profile ${s.profileGameId} limit ${s.fpsLimitEnabled ? "on" : "off"} ${s.hz} Hz`;
             if (line !== lastStateLine) {
               lastStateLine = line;
