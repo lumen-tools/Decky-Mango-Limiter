@@ -464,12 +464,13 @@ async function syncSteam() {
   // the profile Steam uses now: the game's own one, else the global one (Steam's menu does the same)
   const profile = perfState?.profileGameId && perfState.profileGameId !== "0" ? perfState.profileGameId : perfState?.currentGameId || app.appid;
   const key = `${app.appid}|${profile}|${t.limit}|${hz}`;
-  // Sent once per game, profile, limit and refresh rate: a refresh rate set by hand in Steam stays.
-  // Steam's frame limit turned on again is turned off again (at most every 5 s, in case Steam refuses).
-  const limitBack = key === lastApplied && !!perfState?.fpsLimitEnabled && Date.now() - lastSent > 5000;
-  if (key === lastApplied && !limitBack) return;
-  const sendHz = limitBack ? 0 : hz; // only the frame limit, the refresh rate stays as it is
-  if (limitBack) log("Steam's frame limit was turned on again: turning it off");
+  // Sent once per game, profile, limit and refresh rate, and again whenever Steam's frame limit is
+  // turned on or the refresh rate changed in Steam (at most every 5 s, in case Steam refuses).
+  const drift = !!perfState && (perfState.fpsLimitEnabled || (hz > 0 && perfState.hz > 0 && perfState.hz !== hz));
+  const back = key === lastApplied && drift && Date.now() - lastSent > 5000;
+  if (key === lastApplied && !back) return;
+  const sendHz = hz;
+  if (back) log(`Steam changed (frame limit ${perfState!.fpsLimitEnabled ? "on" : "off"}, ${perfState!.hz} Hz): setting it again`);
   lastApplied = key;
   lastSent = Date.now();
   log(`State: ${perfState ? JSON.stringify(perfState) : "none yet"} -> profile ${profile}, ${t.limit} FPS, ${hz} Hz`);
@@ -509,7 +510,7 @@ function startSteamSync(rates: number[]) {
           if (s) {
             perfState = s;
             notifyPerf();
-            if (s.fpsLimitEnabled && lastApplied) syncSteam().catch(() => {});
+            if (lastApplied) syncSteam().catch(() => {});
           }
         } catch (e) {
           log(`Reading Steam's state failed: ${e}`);
@@ -603,7 +604,7 @@ function SteamPart({ fps, rates, auto, external, note, problem }: { fps: number;
   return (
     <Note color={TONE.green}>
       {note
-        ? `${note}, set by the plugin. A change by hand in Steam's Performance menu stays until the frame rate changes.`
+        ? `${note}, kept by the plugin while the game is limited.`
         : `While a game is limited, the plugin turns Steam's frame limit off and sets ${hz} Hz for ${fps} FPS.`}
     </Note>
   );
