@@ -277,6 +277,7 @@ interface PerfState {
   hz: number; // the refresh rate Steam sets for the built-in screen (0: not reported)
   hzMin: number;
   hzMax: number;
+  vrr: boolean; // VRR is on in Steam (only with a display that supports it)
 }
 
 function readState(buffer: ArrayBuffer | Uint8Array): PerfState | null {
@@ -292,6 +293,7 @@ function readState(buffer: ArrayBuffer | Uint8Array): PerfState | null {
     hz: Number(pick(perApp, "display_refresh_manual_hz") ?? 0),
     hzMin: Number(pick(limits, "display_refresh_manual_hz_min") ?? 0),
     hzMax: Number(pick(limits, "display_refresh_manual_hz_max") ?? 0),
+    vrr: !!pick(perApp, "is_vrr_enabled") && pick(limits, "is_vrr_supported") !== false,
   };
 }
 
@@ -321,6 +323,7 @@ function stateFromStore(): PerfState | null {
       hz: Number(pick(perApp, "display_refresh_manual_hz") ?? 0),
       hzMin: Number(pick(limits, "display_refresh_manual_hz_min") ?? 0),
       hzMax: Number(pick(limits, "display_refresh_manual_hz_max") ?? 0),
+      vrr: !!pick(perApp, "is_vrr_enabled") && pick(limits, "is_vrr_supported") !== false,
     };
   } catch {
     return null;
@@ -457,7 +460,8 @@ async function syncSteam() {
     lastTarget = tk;
     log(`Game ${app.appid}: limit ${t.limit} (0: MangoHud not loaded or no limit), auto ${t.auto}, external ${t.external}`);
   }
-  if (!t.auto || t.external || t.limit <= 0) return clearSteam();
+  if (!perfState) perfState = stateFromStore();
+  if (!t.auto || (t.external && !perfState?.vrr) || t.limit <= 0) return clearSteam();
   // while the slider moves, wait until the frame rate stays the same for 1.5 s
   if (t.limit !== pendingLimit) {
     pendingLimit = t.limit;
@@ -471,7 +475,8 @@ async function syncSteam() {
   const lo = perfState?.hzMin || 0;
   const hi = perfState?.hzMax || 0;
   const rates = lo > 0 && hi >= lo ? Array.from({ length: hi - lo + 1 }, (_, i) => lo + i) : fallbackRates;
-  const hz = fittingRefresh(t.limit, rates);
+  // with VRR the screen follows the frame rate: no refresh rate to set
+  const hz = perfState?.vrr ? 0 : fittingRefresh(t.limit, rates);
   // the profile Steam uses now: the game's own one, else the global one (Steam's menu does the same)
   const profile = perfState?.profileGameId && perfState.profileGameId !== "0" ? perfState.profileGameId : perfState?.currentGameId || app.appid;
   const key = `${app.appid}|${profile}|${t.limit}|${hz}`;
@@ -554,7 +559,7 @@ function stopSteamSync() {
   steamTimer = null;
 }
 
-function useSteamNote(): { note: string; problem: string } {
+function useSteamNote(): { note: string; problem: string; vrr: boolean } {
   const [, set] = useState(0);
   useEffect(() => {
     const f = () => set((n) => n + 1);
@@ -563,7 +568,7 @@ function useSteamNote(): { note: string; problem: string } {
       perfListeners.delete(f);
     };
   }, []);
-  return { note: steamNote, problem: steamProblem };
+  return { note: steamNote, problem: steamProblem, vrr: !!(perfState ?? stateFromStore())?.vrr };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -609,8 +614,15 @@ function SteamLimitHint({ fps, rates }: { fps: number; rates: number[] }) {
 }
 
 // Steam's frame limit and refresh rate: set by the plugin (auto), or a hint to set them by hand.
-function SteamPart({ fps, rates, auto, external, note, problem }: { fps: number; rates: number[]; auto: boolean; external: boolean; note: string; problem: string }) {
+function SteamPart({ fps, rates, auto, external, note, problem, vrr }: { fps: number; rates: number[]; auto: boolean; external: boolean; note: string; problem: string; vrr?: boolean }) {
   const hz = fittingRefresh(fps, rates);
+  if (vrr)
+    return (
+      <Note color={TONE.green}>
+        VRR is on: the screen follows the frame rate, so any frame rate looks even.{" "}
+        {auto ? "The plugin keeps Steam's frame limit off." : "Turn off Steam's frame limit (… → Performance)."}
+      </Note>
+    );
   if (!auto || external) return <SteamLimitHint fps={fps} rates={rates} />;
   if (problem)
     return (
@@ -769,10 +781,11 @@ function Content() {
   const rates = info.refresh_rates;
   const maxFps = rates[rates.length - 1];
   // Like Steam's own slider: only frame rates that fit a refresh rate of the Deck's screen (the
-  // Deck has no VRR). On the LCD Deck that leaves out 31-39 FPS. Not with an external display.
+  // Deck has no VRR). On the LCD Deck that leaves out 31-39 FPS. Not with an external display or
+  // with VRR on in Steam (the screen then follows the frame rate).
   const allowed = Array.from({ length: maxFps - 19 }, (_, i) => 20 + i).filter((f) => fittingRefresh(f, rates) > 0);
   const snapFps = (v: number, prev: number): number => {
-    if (live?.external || allowed.length === 0 || allowed.includes(v)) return v;
+    if (live?.external || steamNote.vrr || allowed.length === 0 || allowed.includes(v)) return v;
     const up = allowed.find((f) => f > v);
     const down = [...allowed].reverse().find((f) => f < v);
     if (up === undefined) return down ?? v;
@@ -889,7 +902,7 @@ function Content() {
           {noMango}
           {global.enabled && (
             <PanelSectionRow>
-              <SteamPart fps={global.fps} rates={rates} auto={auto} external={false} note="" problem="" />
+              <SteamPart fps={global.fps} rates={rates} auto={auto} external={false} note="" problem="" vrr={steamNote.vrr} />
             </PanelSectionRow>
           )}
           <PanelSectionRow>
@@ -984,7 +997,7 @@ function Content() {
         )}
         {limiting && (
           <PanelSectionRow>
-            <SteamPart fps={live!.limit} rates={rates} auto={auto} external={!!live?.external} note={live?.loaded ? steamNote.note : ""} problem={live?.loaded ? steamNote.problem : ""} />
+            <SteamPart fps={live!.limit} rates={rates} auto={auto} external={!!live?.external} note={live?.loaded ? steamNote.note : ""} problem={live?.loaded ? steamNote.problem : ""} vrr={steamNote.vrr} />
           </PanelSectionRow>
         )}
       </PanelSection>

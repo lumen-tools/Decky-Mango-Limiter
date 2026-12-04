@@ -31,7 +31,9 @@ the plugin does it for you while a game is limited: it turns on **Disable Frame 
 Performance menu and sets the highest refresh rate your frame rate fits (e.g. 60 Hz for 30 FPS, 40 Hz
 for 40 FPS), in the profile Steam uses for the game. It keeps them while the game is limited: turned on
 or changed in Steam, they are set again. External displays are left alone; there, and with the switch off, the plugin names the rates
-that fit. Turn off the game's own limit as well.
+that fit. The frame rate slider only offers frame rates that fit the screen's refresh rates, like
+Steam's (on the LCD Deck no 31-39 FPS). With VRR on in Steam (external displays that support it) any
+frame rate is allowed and only Steam's frame limit is turned off. Turn off the game's own limit as well.
 
 ## Works with the other lumen-tools plugins
 
