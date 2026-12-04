@@ -600,7 +600,9 @@ def enforce_gamescope(hz):
 
 def gamescope_state():
     """What gamescope really does: the refresh rate Steam asked it for and its frame limit."""
-    return {"refresh": _xprop_root("GAMESCOPE_DYNAMIC_REFRESH"), "fps_limit": _xprop_root("GAMESCOPE_FPS_LIMIT")}
+    return {"refresh": _xprop_root("GAMESCOPE_DYNAMIC_REFRESH"), "fps_limit": _xprop_root("GAMESCOPE_FPS_LIMIT"),
+            # the refresh rate the screen really runs at now (gamescope publishes it after a switch)
+            "output": _xprop_root("GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK")}
 
 
 def running():
