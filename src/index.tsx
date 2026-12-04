@@ -327,19 +327,67 @@ function stateFromStore(): PerfState | null {
   }
 }
 
+// Names of the methods an object offers (for the log: Steam renames things between versions).
+function methodNames(o: any, re: RegExp): string {
+  const out = new Set<string>();
+  for (let p = o; p && p !== Object.prototype; p = Object.getPrototypeOf(p))
+    for (const n of Object.getOwnPropertyNames(p)) {
+      try {
+        if (re.test(n) && typeof o[n] === "function") out.add(n);
+      } catch {
+        /* getter that throws */
+      }
+    }
+  return [...out].sort().join(",") || "none";
+}
+
+let loggedSteamApi = false;
+let lastTarget = "";
+
+// Fills per_app of an update: Steam's frame limit off and the refresh rate. False if a setter is missing.
+function fillPerApp(perApp: any, hz: number): boolean {
+  if (typeof perApp?.set_is_fps_limit_enabled !== "function") return false;
+  perApp.set_is_fps_limit_enabled(false);
+  if (hz > 0) {
+    if (typeof perApp.set_display_refresh_manual_hz !== "function") return false;
+    perApp.set_display_refresh_manual_hz(hz);
+  }
+  return true;
+}
+
 // CMsgSystemPerfUpdateSettings { gameid, settings_delta { per_app { is_fps_limit_enabled = false,
 // display_refresh_manual_hz = hz } } }, as base64 like Steam's own menu sends it. null: not possible.
+// First through Steam's own store (as its Performance menu does), else with its message classes.
 function buildUpdate(gameId: string, hz: number): string | null {
-  const { update: Update, settings: Settings, perApp: PerApp } = steamClasses();
-  if (!Update || !Settings || !PerApp) return null;
-  const perApp = new PerApp();
-  perApp.set_is_fps_limit_enabled(false);
-  if (hz > 0) perApp.set_display_refresh_manual_hz(hz);
-  const settings = new Settings();
-  settings.set_per_app(perApp);
+  const store = perfStore();
+  if (!loggedSteamApi) {
+    loggedSteamApi = true;
+    log(`Perf store: ${store ? methodNames(store, /^[A-Z]/) : "missing"}`);
+  }
+  if (typeof store?.CreateSettingsUpdateRequest === "function") {
+    const req = store.CreateSettingsUpdateRequest(gameId);
+    const delta = typeof req?.settings_delta === "function" ? req.settings_delta(true) : null;
+    const perApp = typeof delta?.per_app === "function" ? delta.per_app(true) : null;
+    log(`Store request: ${methodNames(req, /^set_/)} | per_app: ${perApp ? methodNames(perApp, /^set_/) : "missing"}`);
+    if (perApp && fillPerApp(perApp, hz) && typeof req.serializeBase64String === "function")
+      return req.serializeBase64String();
+  }
+  const { settings: Settings } = steamClasses();
+  const Update = findModuleExport((e: any) => hasMethods(e, ["set_gameid", "settings_delta"]));
+  if (!Update || !Settings) {
+    log(`No way to build the message (update class ${Update ? "found" : "missing"})`);
+    return null;
+  }
   const msg = new Update();
   msg.set_gameid(gameId);
-  msg.set_settings_delta(settings);
+  const delta = msg.settings_delta(true) ?? (() => {
+    const st = new Settings();
+    msg.set_settings_delta(st);
+    return st;
+  })();
+  const perApp = delta.per_app(true);
+  log(`Class request: ${methodNames(msg, /^set_/)} | per_app: ${methodNames(perApp, /^set_/)}`);
+  if (!fillPerApp(perApp, hz)) return null;
   if (typeof msg.serializeBase64String === "function") return msg.serializeBase64String();
   const bin: Uint8Array = msg.serializeBinary();
   return btoa(String.fromCharCode(...bin));
@@ -401,6 +449,11 @@ async function syncSteam() {
   } catch {
     return;
   }
+  const tk = `${app.appid}|${t.limit}|${t.auto}|${t.external}`;
+  if (tk !== lastTarget) {
+    lastTarget = tk;
+    log(`Game ${app.appid}: limit ${t.limit} (0: MangoHud not loaded or no limit), auto ${t.auto}, external ${t.external}`);
+  }
   if (!t.auto || t.external || t.limit <= 0) return clearSteam();
   if (!perfState) perfState = stateFromStore();
   const lo = perfState?.hzMin || 0;
@@ -413,6 +466,7 @@ async function syncSteam() {
   // sent once per game, profile, limit and refresh rate: a later change by hand in Steam stays
   if (key === lastApplied) return;
   lastApplied = key;
+  log(`State: ${perfState ? JSON.stringify(perfState) : "none yet"} -> profile ${profile}, ${t.limit} FPS, ${hz} Hz`);
   let msg: string | null = null;
   try {
     msg = buildUpdate(profile, hz);
@@ -420,12 +474,12 @@ async function syncSteam() {
     log(`Building Steam's message failed: ${e}`);
   }
   if (!msg) {
+    log("Nothing sent: the message could not be built");
     steamNote = "";
     steamProblem = "This Steam version does not let the plugin set it: set it by hand.";
     notifyPerf();
     return;
   }
-  log(`State: ${perfState ? JSON.stringify(perfState) : "none yet"}`);
   log(`UpdateSettings profile ${profile} (game ${app.appid}): limit off, ${hz} Hz -> ${msg}`);
   try {
     await api.UpdateSettings(msg);
