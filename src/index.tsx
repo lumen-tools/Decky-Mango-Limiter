@@ -277,6 +277,7 @@ interface PerfState {
   profileGameId: string; // the profile Steam uses now ("0" or "": the global one)
   fpsLimitEnabled: boolean;
   hz: number; // the refresh rate Steam sets for the built-in screen (0: not reported)
+  fpsLimit: number; // Steam's frame limit value (kept even while its limit is off)
   hzMin: number;
   hzMax: number;
   vrr: boolean; // VRR is on in Steam (only with a display that supports it)
@@ -293,6 +294,7 @@ function readState(buffer: ArrayBuffer | Uint8Array): PerfState | null {
     profileGameId: String(pick(obj, "active_profile_game_id") ?? ""),
     fpsLimitEnabled: !!pick(perApp, "is_fps_limit_enabled"),
     hz: Number(pick(perApp, "display_refresh_manual_hz") ?? 0),
+    fpsLimit: Number(pick(perApp, "fps_limit") ?? 0),
     hzMin: Number(pick(limits, "display_refresh_manual_hz_min") ?? 0),
     hzMax: Number(pick(limits, "display_refresh_manual_hz_max") ?? 0),
     vrr: !!pick(perApp, "is_vrr_enabled") && pick(limits, "is_vrr_supported") !== false,
@@ -323,6 +325,7 @@ function stateFromStore(): PerfState | null {
       profileGameId: String(pick(o, "active_profile_game_id") ?? ""),
       fpsLimitEnabled: !!pick(perApp, "is_fps_limit_enabled"),
       hz: Number(pick(perApp, "display_refresh_manual_hz") ?? 0),
+      fpsLimit: Number(pick(perApp, "fps_limit") ?? 0),
       hzMin: Number(pick(limits, "display_refresh_manual_hz_min") ?? 0),
       hzMax: Number(pick(limits, "display_refresh_manual_hz_max") ?? 0),
       vrr: !!pick(perApp, "is_vrr_enabled") && pick(limits, "is_vrr_supported") !== false,
@@ -532,7 +535,9 @@ async function syncSteam() {
   if (Date.now() - pendingSince >= 1500) enforceGamescope(hz).catch(() => {});
   // Sent once per game, profile, limit and refresh rate, and again whenever Steam's frame limit is
   // turned on or the refresh rate changed in Steam (at most every 5 s, in case Steam refuses).
-  const drift = !!perfState && (perfState.fpsLimitEnabled || (hz > 0 && perfState.hz > 0 && perfState.hz !== hz));
+  const drift =
+    !!perfState &&
+    (perfState.fpsLimitEnabled || (hz > 0 && perfState.hz > 0 && perfState.hz !== hz) || (hz > 0 && perfState.fpsLimit > 0 && perfState.fpsLimit !== hz));
   const back = key === lastApplied && drift && Date.now() - lastSent > 5000;
   if (key === lastApplied && !back) return;
   const sendHz = hz;
@@ -555,7 +560,12 @@ async function syncSteam() {
         // (external display?, Hz), and the plugin only sets the Deck's own screen
         if (perfState.fpsLimitEnabled) store.SetFPSLimitEnabled(false);
         if (sendHz > 0 && perfState.hz !== sendHz) store.SetDisplayRefreshRateManualHz(false, sendHz);
-        log(`Store: ${perfState.fpsLimitEnabled ? "SetFPSLimitEnabled(false) " : ""}${sendHz > 0 && perfState.hz !== sendHz ? `SetDisplayRefreshRateManualHz(false, ${sendHz})` : "nothing to change"}`);
+        // Steam hands gamescope its frame limit value as the game's refresh cycle even while its
+        // limit is off (seen on the Deck: 40 stayed, the screen and Steam's quick menu showed 40 Hz).
+        // At the refresh rate it never limits below MangoHud, and the menu shows the right rate.
+        if (sendHz > 0 && perfState.fpsLimit !== sendHz && typeof store.SetFPSLimit === "function")
+          store.SetFPSLimit(false, sendHz);
+        log(`Store (frame limit value ${perfState.fpsLimit} -> ${sendHz || "unchanged"}): ${perfState.fpsLimitEnabled ? "SetFPSLimitEnabled(false) " : ""}${sendHz > 0 && perfState.hz !== sendHz ? `SetDisplayRefreshRateManualHz(false, ${sendHz})` : "nothing to change"}`);
         checkSteam(sendHz);
         return;
       } catch (e) {
@@ -628,17 +638,10 @@ function startSteamSync(rates: number[]) {
           const s = readState(data);
           if (s) {
             lastStateRaw = data;
-            const line = `game ${s.currentGameId} profile ${s.profileGameId} limit ${s.fpsLimitEnabled ? "on" : "off"} ${s.hz} Hz`;
+            const line = `game ${s.currentGameId} profile ${s.profileGameId} limit ${s.fpsLimitEnabled ? "on" : "off"} (value ${s.fpsLimit}) ${s.hz} Hz`;
             if (line !== lastStateLine) {
               lastStateLine = line;
               log(`Steam reports: ${line}`);
-              window.setTimeout(
-                () =>
-                  gamescopeState()
-                    .then((g) => log(`gamescope after that report: asked ${g.refresh ?? "not set"} Hz, screen runs at ${g.output ?? "?"} Hz, frame limit ${g.fps_limit ?? "not set"}`))
-                    .catch(() => {}),
-                1000,
-              );
             }
             perfState = s;
             notifyPerf();
