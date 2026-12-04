@@ -343,6 +343,7 @@ function methodNames(o: any, re: RegExp): string {
 
 let loggedSteamApi = false;
 let lastTarget = "";
+let lastSent = 0;
 
 // Fills per_app of an update: Steam's frame limit off and the refresh rate. False if a setter is missing.
 function fillPerApp(perApp: any, hz: number): boolean {
@@ -463,13 +464,18 @@ async function syncSteam() {
   // the profile Steam uses now: the game's own one, else the global one (Steam's menu does the same)
   const profile = perfState?.profileGameId && perfState.profileGameId !== "0" ? perfState.profileGameId : perfState?.currentGameId || app.appid;
   const key = `${app.appid}|${profile}|${t.limit}|${hz}`;
-  // sent once per game, profile, limit and refresh rate: a later change by hand in Steam stays
-  if (key === lastApplied) return;
+  // Sent once per game, profile, limit and refresh rate: a refresh rate set by hand in Steam stays.
+  // Steam's frame limit turned on again is turned off again (at most every 5 s, in case Steam refuses).
+  const limitBack = key === lastApplied && !!perfState?.fpsLimitEnabled && Date.now() - lastSent > 5000;
+  if (key === lastApplied && !limitBack) return;
+  const sendHz = limitBack ? 0 : hz; // only the frame limit, the refresh rate stays as it is
+  if (limitBack) log("Steam's frame limit was turned on again: turning it off");
   lastApplied = key;
+  lastSent = Date.now();
   log(`State: ${perfState ? JSON.stringify(perfState) : "none yet"} -> profile ${profile}, ${t.limit} FPS, ${hz} Hz`);
   let msg: string | null = null;
   try {
-    msg = buildUpdate(profile, hz);
+    msg = buildUpdate(profile, sendHz);
   } catch (e) {
     log(`Building Steam's message failed: ${e}`);
   }
@@ -489,7 +495,7 @@ async function syncSteam() {
     notifyPerf();
     return;
   }
-  checkSteam(hz);
+  checkSteam(sendHz);
 }
 
 function startSteamSync(rates: number[]) {
@@ -503,6 +509,7 @@ function startSteamSync(rates: number[]) {
           if (s) {
             perfState = s;
             notifyPerf();
+            if (s.fpsLimitEnabled && lastApplied) syncSteam().catch(() => {});
           }
         } catch (e) {
           log(`Reading Steam's state failed: ${e}`);
