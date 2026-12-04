@@ -26,9 +26,12 @@ so when none is found. Vulkan games (and Proton games through DXVK / VKD3D-Proto
 
 ## Turn off other limiters
 
-Steam's own frame limit counts against this one: in Steam's Performance menu turn on **Disable Frame
-Limit** and set only the **Refresh Rate** there; the plugin names the rates that fit your frame rate
-(e.g. 40 Hz for 40 FPS). Turn off the game's own limit as well.
+Steam's own frame limit counts against this one. With **Set Steam's refresh rate** on (the default),
+the plugin does it for you while a game is limited: it turns on **Disable Frame Limit** in Steam's
+Performance menu and sets the highest refresh rate your frame rate fits (e.g. 60 Hz for 30 FPS, 40 Hz
+for 40 FPS), in the profile Steam uses for the game. A change by hand there stays until the frame rate
+changes. External displays are left alone; there, and with the switch off, the plugin names the rates
+that fit. Turn off the game's own limit as well.
 
 ## Works with the other lumen-tools plugins
 

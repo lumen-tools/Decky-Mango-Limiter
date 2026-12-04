@@ -17,6 +17,10 @@ Decky-Plugin für das Steam Deck: begrenzt Spiele mit MangoHuds eigenem Limiter 
 - `src/index.tsx` – Oberfläche; setzt `MANGOHUD=1 MANGOHUD_CONFIGFILE=<datei>` vor `%command%`, sobald ein Spiel mit Limit startet (ab dem nächsten Start aktiv); „Remove from all games“ entfernt es wieder.
 - `tests/` – Backend-Test (Python, ohne Deck) und Startoptionen-Test (Node).
 
+## Steams Leistungsmenü (1.0.3, noch ungetestet)
+
+- „Set Steam's refresh rate“ (Standard an, `steam_auto`): Solange MangoHud ein Spiel begrenzt, schaltet das Frontend über `SteamClient.System.Perf.UpdateSettings` Steams Bildratenbegrenzung aus (`is_fps_limit_enabled=false`, Feld 10) und setzt die höchste passende Hz (Feld 13) im aktiven Steam-Profil. Nur internes Display; einmal je Spiel/Profil/Limit/Hz, Änderungen von Hand bleiben.
+
 ## Auf dem Deck bestätigt (1.0.0, Test des Besitzers)
 
 - MangoHuds Vulkan-Ebene ist im Spielmodus von SteamOS vorhanden; das Limit greift („Limited by MangoHud: … FPS, Early“).

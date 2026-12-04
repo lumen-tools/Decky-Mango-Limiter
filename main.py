@@ -442,7 +442,7 @@ class Store:
 
     def __init__(self, model=None):
         self.model = model
-        self.data = {"global": _clean({}, model), "games": {}, "attached": {}}
+        self.data = {"global": _clean({}, model), "games": {}, "attached": {}, "steam_auto": True}
 
     def load(self):
         try:
@@ -456,6 +456,7 @@ class Store:
             if str(appid).isdigit() and isinstance(g, dict):
                 self.data["games"][str(appid)] = {**_clean(g, self.model), "name": str(g.get("name") or "")}
         self.data["attached"] = {str(a): str(n) for a, n in (raw.get("attached") or {}).items() if str(a).isdigit()}
+        self.data["steam_auto"] = raw.get("steam_auto", True) is not False
 
     def save(self):
         os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
@@ -510,6 +511,20 @@ class Store:
 
 
 _RUNNING = {"on": False}
+
+
+def external_display():
+    """True while an external display is connected (the Deck then shows games there)."""
+    try:
+        for name in os.listdir("/sys/class/drm"):
+            if "-" not in name or "eDP" in name or "Writeback" in name:
+                continue
+            with open(os.path.join("/sys/class/drm", name, "status"), encoding="utf-8") as fh:
+                if fh.read().strip() == "connected":
+                    return True
+    except OSError:
+        pass
+    return False
 
 
 def running():
@@ -659,6 +674,29 @@ class Plugin:
             games.setdefault(appid, "")
         return games
 
+    # --- Steam's frame limit and refresh rate, set by the frontend to fit the limit
+    async def get_steam_auto(self) -> bool:
+        return self.store.data["steam_auto"]
+
+    async def set_steam_auto(self, on: bool) -> bool:
+        self.store.data["steam_auto"] = bool(on)
+        await self._run(self.store.save)
+        return self.store.data["steam_auto"]
+
+    async def steam_target(self, appid: str) -> dict:
+        """What Steam's Performance settings should do for the running game: the limit MangoHud
+        holds there (0: none), whether the frontend may set them, and whether an external display
+        is in use (its refresh rates are left alone)."""
+        appid = valid_appid(appid)
+        limit, _why = self.store.limit_for(appid)
+        if limit > 0:
+            # only once MangoHud really limits the game (from its first start with the launch option)
+            pids = await self._run(game_processes, appid)
+            if not pids or not await self._run(mangohud_loaded, pids):
+                limit = 0
+        return {"limit": limit, "auto": self.store.data["steam_auto"],
+                "external": await self._run(external_display)}
+
     async def plugins_running(self) -> list:
         """The other lumen-tools plugins that run now (their shared status is fresh)."""
         return sorted({d.get("plugin") for d in await self._run(shared_read, PLUGIN_ID)})
@@ -675,6 +713,7 @@ class Plugin:
             "anti_cheat": await self._run(has_anti_cheat, appid),
             "anti_cheat_ok": await self._run(anti_cheat_allowed, appid),
             "frame_generation_by": await self._run(frame_generation_by, appid),
+            "external": await self._run(external_display),
         }
 
     # --- anti-cheat (shared with the other lumen-tools plugins)
