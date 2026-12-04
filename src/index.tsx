@@ -78,7 +78,23 @@ const graphics = callable<[appid: string], { running: boolean; opengl: boolean; 
 
 // The first start of a game, before its launch option exists: watches what it draws with (up to
 // 2 minutes), so an OpenGL game gets MangoHud's command right away and needs only one restart.
+// Games whose first-start check runs now (the panel asks to keep them open meanwhile).
+const settingUp = new Set<string>();
+const settingUpListeners = new Set<() => void>();
+const notifySettingUp = () => settingUpListeners.forEach((f) => f());
+
 async function detectOpenGL(appid: string, name: string): Promise<void> {
+  settingUp.add(appid);
+  notifySettingUp();
+  try {
+    await detectOpenGLRun(appid, name);
+  } finally {
+    settingUp.delete(appid);
+    notifySettingUp();
+  }
+}
+
+async function detectOpenGLRun(appid: string, name: string): Promise<void> {
   // Usually decided within seconds (as soon as the game opens its window); a slow start can take
   // longer, then the user is told to keep the game open. The limit is generous on purpose: quitting
   // ends the wait at once (the launch option is added right away), so waiting longer costs
@@ -1000,6 +1016,14 @@ function Content() {
   const [stale, setStale] = useState<{ plugin: string; name: string }[]>([]);
   const missingSince = useRef<number>(0); // since when the game runs with the option but without MangoHud
   const [auto, setAuto] = useState(true);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const f = () => setTick((n) => n + 1);
+    settingUpListeners.add(f);
+    return () => {
+      settingUpListeners.delete(f);
+    };
+  }, []);
   const steamNote = useSteamNote();
   const saveTimer = useRef<number | null>(null);
 
@@ -1210,9 +1234,43 @@ function Content() {
 
   const acBlocked = !!live?.anti_cheat && !live.anti_cheat_ok;
   const limiting = !!live && live.limit > 0;
+  // What the user has to do (restart, keep the game open) or must know: shown at the top.
+  const action =
+    !game.enabled || acBlocked || live?.frame_generation_by ? null : settingUp.has(app.appid) ? (
+      <Warning tone="yellow" title={`Keep ${app.name} open a moment`}>
+        The limiter is being set up for this game (it checks how the game draws). Then restart the game once.
+      </Warning>
+    ) : !game.attached ? (
+      <Note color={TONE.yellow}>Setting up… (the limiter is added to this game&apos;s launch options)</Note>
+    ) : live?.running && !live.loaded && !live.with_option ? (
+      <Warning tone="yellow" title={`Restart ${app.name} once`}>
+        MangoHud loads when the game starts. From then on, changes apply at once.
+      </Warning>
+    ) : live?.running && !live.loaded && live.opengl && !game.gl && live.mangohud_command ? (
+      <Note color={TONE.yellow}>Checking how {app.name} draws…</Note>
+    ) : live?.running && !live.loaded && live.opengl && !game.gl ? (
+      <Warning tone="yellow" title="This OpenGL game can't be limited">
+        It draws with OpenGL, and MangoHud&apos;s &quot;mangohud&quot; command, which OpenGL games need, is not installed.
+      </Warning>
+    ) : live?.running && !live.loaded && game.gl && !live.with_gl ? (
+      <Warning tone="yellow" title={`Restart ${app.name} once more`}>
+        It draws with OpenGL and now starts through MangoHud&apos;s command.
+      </Warning>
+    ) : live?.running && !live.loaded && live.with_gl ? (
+      <Warning tone="yellow" title="MangoHud could not join this game">
+        It started through MangoHud&apos;s command, but MangoHud is not in it (for example a 32-bit game without
+        MangoHud&apos;s 32-bit libraries), so it runs without a limit.
+      </Warning>
+    ) : null;
+
 
   return (
     <>
+      {action && (
+        <PanelSection>
+          <PanelSectionRow>{action}</PanelSectionRow>
+        </PanelSection>
+      )}
       {settingsSection}
 
       <PanelSection title={app.name}>
@@ -1271,34 +1329,11 @@ function Content() {
             </Note>
           </PanelSectionRow>
         )}
-        {game.enabled && !acBlocked && !live?.frame_generation_by && (
+        {game.enabled && !acBlocked && !live?.frame_generation_by && limiting && live?.loaded && (
           <PanelSectionRow>
-            {!game.attached ? (
-              <Note color={TONE.yellow}>Setting up… (the limiter is added to this game's launch options)</Note>
-            ) : live?.running && !live.loaded && !live.with_option ? (
-              <Note color={TONE.yellow}>
-                <b>Restart {app.name} once:</b> MangoHud loads when the game starts. From then on, changes apply at once.
-              </Note>
-            ) : live?.running && !live.loaded && live.opengl && !game.gl && live.mangohud_command ? (
-              <Note color={TONE.yellow}>Checking how {app.name} draws…</Note>
-            ) : live?.running && !live.loaded && live.opengl && !game.gl ? (
-              <Warning tone="yellow" title="This OpenGL game can't be limited">
-                It draws with OpenGL, and MangoHud's &quot;mangohud&quot; command, which OpenGL games need, is not installed.
-              </Warning>
-            ) : live?.running && !live.loaded && game.gl && !live.with_gl ? (
-              <Note color={TONE.yellow}>
-                <b>Restart {app.name} once more:</b> it draws with OpenGL and now starts through MangoHud&apos;s command.
-              </Note>
-            ) : live?.running && !live.loaded && live.with_gl ? (
-              <Warning tone="yellow" title="MangoHud could not join this game">
-                It started through MangoHud&apos;s command, but MangoHud is not in it (for example a 32-bit game without
-                MangoHud&apos;s 32-bit libraries), so it runs without a limit.
-              </Warning>
-            ) : limiting && live?.loaded ? (
-              <Note color={TONE.green}>
-                Limited by MangoHud: {live.limit} FPS, {game.method === "early" ? "Early (smoothest)" : "Late (lowest latency)"}.
-              </Note>
-            ) : null}
+            <Note color={TONE.green}>
+              Limited by MangoHud: {live.limit} FPS, {game.method === "early" ? "Early (smoothest)" : "Late (lowest latency)"}.
+            </Note>
           </PanelSectionRow>
         )}
         {limiting && (
