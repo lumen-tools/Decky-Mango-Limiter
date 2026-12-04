@@ -77,12 +77,13 @@ const graphics = callable<[appid: string], { running: boolean; opengl: boolean; 
 );
 
 // The first start of a game, before its launch option exists: watches what it draws with (up to
-// 20 s), so an OpenGL game gets MangoHud's command right away and needs only one restart.
+// 2 minutes), so an OpenGL game gets MangoHud's command right away and needs only one restart.
 async function detectOpenGL(appid: string, name: string): Promise<void> {
-  // usually decided within seconds (as soon as the game opens its window); only a slow start
-  // takes longer, then the user is told to keep the game open. Quitting earlier does no harm:
-  // the game then gets the Vulkan option, and an OpenGL game is switched on its next start.
-  for (let i = 0; i < 20; i++) {
+  // Usually decided within seconds (as soon as the game opens its window); a slow start can take
+  // longer, then the user is told to keep the game open. The limit is generous on purpose: quitting
+  // ends the wait at once (the launch option is added right away), so waiting longer costs
+  // nothing. Undecided, the game gets the Vulkan option and an OpenGL game is switched later.
+  for (let i = 0; i < 120; i++) {
     if (i === 3)
       toaster.toast({ title: "Decky Mango Limiter", body: `Setting up the limiter: keep ${name} open a few seconds.` });
     let gr;
