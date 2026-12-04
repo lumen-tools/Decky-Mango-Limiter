@@ -635,6 +635,15 @@ function startSteamSync(rates: number[]) {
     perfReg =
       api?.RegisterForStateChanges?.((data: ArrayBuffer) => {
         try {
+          // Steam's quick menu shows the refresh rate from its store, and Steam may hand its reports
+          // to only one listener: the plugin's registration can take them away from the store
+          // (seen on the Deck: the menu stayed at 40 Hz while Steam reported 45, 60, 57 Hz).
+          // So every report is passed on to the store.
+          try {
+            perfStore()?.OnStateChanged?.(data);
+          } catch {
+            /* the store reads the next one */
+          }
           const s = readState(data);
           if (s) {
             lastStateRaw = data;
@@ -660,6 +669,13 @@ function startSteamSync(rates: number[]) {
 function stopSteamSync() {
   perfReg?.unregister?.();
   perfReg = null;
+  // give Steam's store its own registration back
+  try {
+    const store = perfStore();
+    if (store?.OnStateChanged) perfApi()?.RegisterForStateChanges?.(store.OnStateChanged);
+  } catch {
+    /* Steam's menu re-reads its state on the next change */
+  }
   if (steamTimer) window.clearInterval(steamTimer);
   steamTimer = null;
 }
