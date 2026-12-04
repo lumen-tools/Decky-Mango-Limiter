@@ -490,7 +490,7 @@ async function syncSteam() {
   const store = perfStore();
   if (typeof store?.SetFPSLimitEnabled === "function" && typeof store?.SetDisplayRefreshRateManualHz === "function") {
     try {
-      if (!perfState || perfState.fpsLimitEnabled || back === false) store.SetFPSLimitEnabled(false);
+      store.SetFPSLimitEnabled(false);
       if (sendHz > 0) store.SetDisplayRefreshRateManualHz(sendHz);
       log(`Store: SetFPSLimitEnabled(false)${sendHz > 0 ? `, SetDisplayRefreshRateManualHz(${sendHz})` : ""}`);
       checkSteam(sendHz);
