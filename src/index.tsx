@@ -344,6 +344,8 @@ function methodNames(o: any, re: RegExp): string {
 let loggedSteamApi = false;
 let lastTarget = "";
 let lastSent = 0;
+let pendingLimit = 0;
+let pendingSince = 0;
 
 // Fills per_app of an update: Steam's frame limit off and the refresh rate. False if a setter is missing.
 function fillPerApp(perApp: any, hz: number): boolean {
@@ -456,6 +458,15 @@ async function syncSteam() {
     log(`Game ${app.appid}: limit ${t.limit} (0: MangoHud not loaded or no limit), auto ${t.auto}, external ${t.external}`);
   }
   if (!t.auto || t.external || t.limit <= 0) return clearSteam();
+  // while the slider moves, wait until the frame rate stays the same for 1.5 s
+  if (t.limit !== pendingLimit) {
+    pendingLimit = t.limit;
+    pendingSince = Date.now();
+  }
+  if (Date.now() - pendingSince < 1500) {
+    window.setTimeout(() => syncSteam().catch(() => {}), 1600);
+    return;
+  }
   if (!perfState) perfState = stateFromStore();
   const lo = perfState?.hzMin || 0;
   const hi = perfState?.hzMax || 0;
@@ -474,6 +485,20 @@ async function syncSteam() {
   lastApplied = key;
   lastSent = Date.now();
   log(`State: ${perfState ? JSON.stringify(perfState) : "none yet"} -> profile ${profile}, ${t.limit} FPS, ${hz} Hz`);
+  // First like Steam's Performance menu itself: its store's setters (they also update the menu and
+  // the screen). Only without them a settings message of its own.
+  const store = perfStore();
+  if (typeof store?.SetFPSLimitEnabled === "function" && typeof store?.SetDisplayRefreshRateManualHz === "function") {
+    try {
+      if (!perfState || perfState.fpsLimitEnabled || back === false) store.SetFPSLimitEnabled(false);
+      if (sendHz > 0) store.SetDisplayRefreshRateManualHz(sendHz);
+      log(`Store: SetFPSLimitEnabled(false)${sendHz > 0 ? `, SetDisplayRefreshRateManualHz(${sendHz})` : ""}`);
+      checkSteam(sendHz);
+      return;
+    } catch (e) {
+      log(`Store setters failed: ${e}; sending a settings message instead`);
+    }
+  }
   let msg: string | null = null;
   try {
     msg = buildUpdate(profile, sendHz);
