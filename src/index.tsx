@@ -63,6 +63,7 @@ const deleteProfile = callable<[appid: string], Game>("delete_profile");
 const setAttached = callable<[appid: string, name: string, on: boolean], Game>("attached");
 const attachedGames = callable<[], Record<string, string>>("attached_games");
 const getLive = callable<[appid: string], Live>("get_live");
+const pluginsRunning = callable<[], string[]>("plugins_running");
 const setAntiCheatAllowed = callable<[appid: string, allow: boolean], boolean>("set_anti_cheat_allowed");
 const antiCheatAllowedCount = callable<[], number>("anti_cheat_allowed_count");
 const resetAntiCheat = callable<[], number>("reset_anti_cheat");
@@ -156,14 +157,46 @@ async function applyLaunchOptions(appid: string, name: string, part: string, on:
   return ok;
 }
 
-// A game that should be limited gets the launch option (MangoHud loads only at game start).
+// A game that should be limited gets the launch option (MangoHud loads only at game start). Steam's
+// launch options are checked, not only the plugin's list: they may have been edited meanwhile.
 async function ensureAttached(appid: string, name: string): Promise<Game | null> {
   const g = await getGame(appid, name);
-  if (!g.enabled || g.attached) return g;
+  if (!g.enabled) return g;
   const live = await getLive(appid);
   if (live.anti_cheat && !live.anti_cheat_ok) return g;
+  const opts = await readLaunchOptions(appid, isShortcut(appid));
+  if (opts.includes(g.part)) {
+    if (!g.attached) await setAttached(appid, name, true);
+    return await getGame(appid, name);
+  }
   if (await applyLaunchOptions(appid, name, g.part, true)) return await getGame(appid, name);
   return g;
+}
+
+// Wrappers of the other lumen-tools plugins. Left in a game's launch options by a plugin that no
+// longer runs, they can keep MangoHud out of the game.
+const OTHER_WRAPPERS = [
+  { plugin: "smooth-frames", name: "Decky Smooth Frames", re: /\S*smooth-frames-run(?:\s+\d+)?\s*/g },
+  { plugin: "ls-deck", name: "LS Deck", re: /\S*ls-deck-run(?:\s+\d+)?\s*/g },
+];
+
+async function staleWrappers(appid: string): Promise<{ plugin: string; name: string }[]> {
+  const opts = await readLaunchOptions(appid, isShortcut(appid));
+  const running = await pluginsRunning();
+  return OTHER_WRAPPERS.filter((w) => opts.match(w.re) && !running.includes(w.plugin)).map((w) => ({
+    plugin: w.plugin,
+    name: w.name,
+  }));
+}
+
+async function removeWrapper(appid: string, plugin: string) {
+  const w = OTHER_WRAPPERS.find((x) => x.plugin === plugin);
+  if (!w) return;
+  const shortcut = isShortcut(appid);
+  const before = await readLaunchOptions(appid, shortcut);
+  let next = before.replace(w.re, "").replace(/\s{2,}/g, " ").trim();
+  if (next === "%command%") next = "";
+  if (next !== before) writeLaunchOptions(appid, shortcut, next);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -255,13 +288,12 @@ function RemoveEverywhere() {
   useEffect(() => {
     attachedGames().then((g) => setCount(Object.keys(g).length)).catch(() => {});
   }, []);
-  if (count === 0) return null;
   return (
     <PanelSection>
       <PanelSectionRow>
         <ButtonItem
           layout="below"
-          disabled={busy}
+          disabled={busy || count === 0}
           onClick={async () => {
             setBusy(true);
             const games = await attachedGames();
@@ -281,11 +313,11 @@ function RemoveEverywhere() {
             setBusy(false);
           }}
         >
-          Remove from all games ({count})
+          {count === 0 ? "No game has the limiter" : `Remove from all games (${count})`}
         </ButtonItem>
       </PanelSectionRow>
       <PanelSectionRow>
-        <Note>Before uninstalling the plugin: takes the limiter out of the launch options again.</Note>
+        <Note>Before uninstalling the plugin: takes the limiter out of every game's launch options again.</Note>
       </PanelSectionRow>
     </PanelSection>
   );
@@ -298,6 +330,7 @@ function Content() {
   const [game, setGameState] = useState<Game | null>(null);
   const [live, setLive] = useState<Live | null>(null);
   const [busy, setBusy] = useState(false);
+  const [stale, setStale] = useState<{ plugin: string; name: string }[]>([]);
   const saveTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -317,8 +350,10 @@ function Content() {
   useEffect(() => {
     setGameState(null);
     setLive(null);
+    setStale([]);
     if (!app) return;
     getGame(app.appid, app.name).then(setGameState);
+    staleWrappers(app.appid).then(setStale).catch(() => {});
   }, [app?.appid]);
 
   useEffect(() => {
@@ -498,6 +533,23 @@ function Content() {
             </PanelSectionRow>
           </>
         )}
+        {stale.map((w) => (
+          <PanelSectionRow key={w.plugin}>
+            <Warning tone="yellow" title={`${w.name} is still in the launch options`}>
+              {w.name} does not run, but this game still starts through it, which can keep MangoHud out.
+            </Warning>
+            <ButtonItem
+              layout="below"
+              onClick={async () => {
+                await removeWrapper(app.appid, w.plugin);
+                setStale(await staleWrappers(app.appid));
+                toaster.toast({ title: "Decky Mango Limiter", body: `${w.name} removed: restart ${app.name}.` });
+              }}
+            >
+              Remove {w.name} from this game
+            </ButtonItem>
+          </PanelSectionRow>
+        ))}
         {live?.frame_generation_by && (
           <PanelSectionRow>
             <Note color={TONE.green}>
