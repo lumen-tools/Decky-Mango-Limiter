@@ -558,9 +558,10 @@ def _x_env_scan():
             continue
         found = {k.decode(errors="replace"): v.decode(errors="replace") for k, v in pairs}
         if found.get("DISPLAY"):
-            env["DISPLAY"] = found["DISPLAY"]
-            if found.get("XAUTHORITY"):
-                env["XAUTHORITY"] = found["XAUTHORITY"]
+            # also gamescope's Wayland socket, for gamescopectl
+            for key in ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "GAMESCOPE_WAYLAND_DISPLAY"):
+                if found.get(key):
+                    env[key] = found[key]
             break
     return env
 
@@ -575,27 +576,34 @@ def _xprop_root(atom):
     return int(m.group(1)) if r.returncode == 0 and m else None
 
 
-def _xprop_set_root(atom, value):
-    try:
-        r = subprocess.run(["xprop", "-root", "-f", atom, "32c", "-set", atom, str(int(value))],
-                           capture_output=True, text=True, env=_x_env(), timeout=5)
-        return r.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+_gs_last = {"hz": 0, "at": 0.0}
 
 
 def enforce_gamescope(hz):
-    """Makes gamescope follow what the plugin set in Steam: the refresh rate (0: leave it) and no
-    frame limit of its own (MangoHud limits). Steam takes the settings but does not always pass
-    them on to gamescope at once (seen on the Deck: Steam reported 60 Hz, gamescope stayed at 40)."""
-    done = []
-    refresh = _xprop_root("GAMESCOPE_DYNAMIC_REFRESH")
-    if hz and refresh is not None and refresh != hz and _xprop_set_root("GAMESCOPE_DYNAMIC_REFRESH", hz):
-        done.append(f"refresh {refresh} -> {hz}")
-    limit = _xprop_root("GAMESCOPE_FPS_LIMIT")
-    if limit and _xprop_set_root("GAMESCOPE_FPS_LIMIT", 0):
-        done.append(f"frame limit {limit} -> 0")
-    return done
+    """Makes the screen run at hz. Seen on the Deck: Steam took the refresh rate (its menu, its
+    state), but gamescope kept the screen at the rate of Steam's last frame limit. gamescope does
+    not take the screen's refresh rate from Steam's settings but from the "app refresh cycle" Steam
+    hands it (gamescope's set_app_target_refresh_cycle: the highest refresh rate that is a multiple
+    of it), and Steam did not hand it a new one. gamescope's own command for exactly that,
+    debug_set_fps_limit, sets it directly (through gamescopectl, which comes with gamescope). Its
+    frame cap then equals the refresh rate, above MangoHud's limit, so it never limits.
+    Only when the screen runs at another rate; at most every 5 s for the same rate."""
+    if not hz:
+        return []
+    output = _xprop_root("GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK")
+    if output == hz:
+        _gs_last["hz"] = hz
+        return []
+    if _gs_last["hz"] == hz and time.time() - _gs_last["at"] < 5:
+        return []
+    _gs_last.update(hz=hz, at=time.time())
+    try:
+        r = subprocess.run(["gamescopectl", "debug_set_fps_limit", str(int(hz))], capture_output=True, text=True,
+                           env=_x_env(), timeout=5)
+        out = (r.stdout + r.stderr).strip().replace("\n", " ")[:300]
+        return [f"screen {output} Hz -> gamescopectl debug_set_fps_limit {hz} (exit {r.returncode}{': ' + out if out else ''})"]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [f"gamescopectl failed: {e}"]
 
 
 def gamescope_state():
