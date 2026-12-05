@@ -847,6 +847,15 @@ function stopSteamSync() {
   steamTimer = null;
 }
 
+// The refresh rates of the built-in screen as Steam reports them (any SteamOS device, e.g. a
+// 120 Hz handheld), else `fallback` (the Steam Deck's, until Steam has reported).
+function screenRates(fallback: number[]): number[] {
+  const s = perfState ?? stateFromStore();
+  const lo = s?.hzMin || 0;
+  const hi = s?.hzMax || 0;
+  return lo > 0 && hi >= lo ? Array.from({ length: hi - lo + 1 }, (_, i) => lo + i) : fallback;
+}
+
 function useSteamNote(): { note: string; problem: string; vrr: boolean } {
   const [, set] = useState(0);
   useEffect(() => {
@@ -896,7 +905,7 @@ function SteamLimitHint({ fps, rates }: { fps: number; rates: number[] }) {
       own frame limit as well.{" "}
       {fitting.length > 0
         ? `In Steam's Performance menu set only the Refresh Rate: ${fitting.join(" or ")} Hz for ${fps} FPS.`
-        : `${fps} FPS fit none of the Deck's refresh rates, so frames can't look even: choose another frame rate.`}
+        : `${fps} FPS fit none of the screen's refresh rates, so frames can't look even: choose another frame rate.`}
     </Warning>
   );
 }
@@ -1093,7 +1102,7 @@ function Content() {
       </PanelSection>
     );
 
-  const rates = info.refresh_rates;
+  const rates = screenRates(info.refresh_rates);
   const maxFps = rates[rates.length - 1];
   // Like Steam's own slider: only frame rates that fit a refresh rate of the Deck's screen (the
   // Deck has no VRR). On the LCD Deck that leaves out 31-39 FPS. Not with an external display or
