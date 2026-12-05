@@ -1156,21 +1156,8 @@ function Content() {
   // Decky Smooth Frames or LS Deck limits the running game: said first, so the settings below
   // (which then only apply to other games) are not taken for this game's limit
   const other = app && live?.frame_generation_by ? live.other : null;
-  const settingsSection = (
+  const controlsSection = (
     <PanelSection>
-      {app && live?.frame_generation_by && (
-        <PanelSectionRow>
-          <Warning tone="yellow" title={other && other.limit > 0 ? `Limited by ${other.name}: ${other.limit} FPS` : `Limited by ${live.frame_generation_by}`}>
-            {other && other.limit > 0 && other.frame_generation && other.output > other.limit
-              ? `${other.output} FPS on screen with frame generation. `
-              : other && other.limit > 0 && !other.frame_generation
-                ? "Real frames only (Compare). "
-                : ""}
-            {live.frame_generation_by} limits this game and sets Steam's refresh rate, so the Mango Limiter steps back here.
-            The settings below apply to other games.
-          </Warning>
-        </PanelSectionRow>
-      )}
       {app && game && (
         <PanelSectionRow>
           <ToggleField
@@ -1226,6 +1213,27 @@ function Content() {
       </PanelSectionRow>
     </PanelSection>
   );
+
+  // Decky Smooth Frames or LS Deck limits the running game: only its limit is shown here, no
+  // controls (the Mango Limiter's frame rate does not apply to this game; it is set outside it)
+  const settingsSection =
+    app && live?.frame_generation_by ? (
+      <PanelSection>
+        <PanelSectionRow>
+          <Warning tone="yellow" title={other && other.limit > 0 ? `Limited by ${other.name}: ${other.limit} FPS` : `Limited by ${live.frame_generation_by}`}>
+            {other && other.limit > 0 && other.frame_generation && other.output > other.limit
+              ? `${other.output} FPS on screen with frame generation. `
+              : other && other.limit > 0 && !other.frame_generation
+                ? "Real frames only (Compare). "
+                : ""}
+            {live.frame_generation_by} limits this game and sets Steam's refresh rate, so the Mango Limiter steps back here.
+            Change the limit in {live.frame_generation_by}. The Mango Limiter's own settings are shown outside this game.
+          </Warning>
+        </PanelSectionRow>
+      </PanelSection>
+    ) : (
+      controlsSection
+    );
 
   const noMango = !info.layer && (
     <PanelSectionRow>
