@@ -76,6 +76,8 @@ main.shared_write("smooth-frames", "Decky Smooth Frames", {"570": {"frame_genera
 p.store.write_configs()
 check("fps_limit=0\n" in conf("570"), "frame generation by Smooth Frames: the Mango Limiter steps back")
 check(run(p.get_live("570"))["frame_generation_by"] == "Decky Smooth Frames", "live status names it")
+check(run(p.get_live("570"))["other"] == {"name": "Decky Smooth Frames", "limit": 30, "output": 60, "frame_generation": True},
+      "live status shows its limit and the frames on screen")
 main.shared_write("smooth-frames", "Decky Smooth Frames", {"570": {"frame_generation": False, "limit": 30, "output": 30}})
 p.store.write_configs()
 check("fps_limit=0\n" in conf("570"), "Compare in Smooth Frames (real frames only, still limited): the Mango Limiter stays out")

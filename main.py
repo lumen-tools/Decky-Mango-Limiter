@@ -430,6 +430,16 @@ def write_in_place(path, text):
     return True
 
 
+def other_limiter(appid):
+    """What Decky Smooth Frames or LS Deck does in this game (for the panel): its name, the limit of
+    the real frames, the frames per second on screen and whether it generates frames now."""
+    for g in shared_game(PLUGIN_ID, appid):
+        if g.get("frame_generation") or (g.get("limit") or 0) > 0:
+            return {"name": g.get("name") or g.get("plugin"), "limit": int(g.get("limit") or 0),
+                    "output": int(g.get("output") or 0), "frame_generation": bool(g.get("frame_generation"))}
+    return None
+
+
 def frame_generation_by(appid):
     """Decky Smooth Frames or LS Deck generating frames in this game, or holding its real frames in
     Compare (frame generation paused, the limit stays): they limit it and set Steam's refresh rate
@@ -879,6 +889,7 @@ class Plugin:
             "anti_cheat": await self._run(has_anti_cheat, appid),
             "anti_cheat_ok": await self._run(anti_cheat_allowed, appid),
             "frame_generation_by": await self._run(frame_generation_by, appid),
+            "other": await self._run(other_limiter, appid),
             "external": await self._run(external_display),
         }
 

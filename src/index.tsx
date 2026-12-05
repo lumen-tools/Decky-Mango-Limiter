@@ -53,6 +53,8 @@ interface Live {
   anti_cheat: boolean;
   anti_cheat_ok: boolean;
   frame_generation_by: string | null;
+  // what Decky Smooth Frames or LS Deck does in this game (it then limits it, not the Mango Limiter)
+  other: { name: string; limit: number; output: number; frame_generation: boolean } | null;
   external: boolean; // an external display is connected
   with_option: boolean; // the game was started with the limiter's launch option
   opengl: boolean; // it draws with OpenGL only (MangoHud's Vulkan layer cannot join)
@@ -1151,8 +1153,24 @@ function Content() {
     }
   };
 
+  // Decky Smooth Frames or LS Deck limits the running game: said first, so the settings below
+  // (which then only apply to other games) are not taken for this game's limit
+  const other = app && live?.frame_generation_by ? live.other : null;
   const settingsSection = (
     <PanelSection>
+      {app && live?.frame_generation_by && (
+        <PanelSectionRow>
+          <Warning tone="yellow" title={other && other.limit > 0 ? `Limited by ${other.name}: ${other.limit} FPS` : `Limited by ${live.frame_generation_by}`}>
+            {other && other.limit > 0 && other.frame_generation && other.output > other.limit
+              ? `${other.output} FPS on screen with frame generation. `
+              : other && other.limit > 0 && !other.frame_generation
+                ? "Real frames only (Compare). "
+                : ""}
+            {live.frame_generation_by} limits this game and sets Steam's refresh rate, so the Mango Limiter steps back here.
+            The settings below apply to other games.
+          </Warning>
+        </PanelSectionRow>
+      )}
       {app && game && (
         <PanelSectionRow>
           <ToggleField
@@ -1330,14 +1348,6 @@ function Content() {
             </ButtonItem>
           </PanelSectionRow>
         ))}
-        {live?.frame_generation_by && (
-          <PanelSectionRow>
-            <Note color={TONE.green}>
-              <b>{live.frame_generation_by}</b> generates frames in this game (or compares without them) and limits its real
-              frames itself, so the Mango Limiter steps back here.
-            </Note>
-          </PanelSectionRow>
-        )}
         {game.enabled && !acBlocked && !live?.frame_generation_by && limiting && live?.loaded && (
           <PanelSectionRow>
             <Note color={TONE.green}>
