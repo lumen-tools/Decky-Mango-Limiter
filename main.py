@@ -800,12 +800,16 @@ class Plugin:
         await self._run(self._save_and_write)
         return self.store.game_view(appid, name)
 
-    async def attached_games(self) -> dict:
+    async def attached_games(self, alone: bool = False) -> dict:
         """Games that carry the limiter's launch option: the ones the plugin added it to, and the
-        ones Steam's settings still show it for (also when the plugin's own list was lost)."""
+        ones Steam's settings still show it for (also when the plugin's own list was lost).
+        alone: only games where the Mango Limiter is on alone (not those Decky Smooth Frames or
+        LS Deck limit; it takes itself out of them at their next start)."""
         games = dict(self.store.data["attached"])
         for appid in await self._run(games_with_launch_option_part, "decky-mango-limiter"):
             games.setdefault(appid, "")
+        if alone:
+            games = {a: n for a, n in games.items() if not await self._run(frame_generation_by, a)}
         return games
 
     async def log(self, message: str) -> None:

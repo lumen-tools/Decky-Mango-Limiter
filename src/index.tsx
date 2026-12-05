@@ -70,7 +70,7 @@ const setGame = callable<[appid: string, name: string, enabled: boolean, fps: nu
 const ownProfile = callable<[appid: string, name: string], Game>("own_profile");
 const deleteProfile = callable<[appid: string], Game>("delete_profile");
 const setAttached = callable<[appid: string, name: string, on: boolean], Game>("attached");
-const attachedGames = callable<[], Record<string, string>>("attached_games");
+const attachedGames = callable<[alone: boolean], Record<string, string>>("attached_games");
 const getLive = callable<[appid: string], Live>("get_live");
 const pluginsRunning = callable<[], string[]>("plugins_running");
 const setGl = callable<[appid: string, name: string, on: boolean], Game>("set_gl");
@@ -242,6 +242,12 @@ async function ensureAttached(appid: string, name: string): Promise<Game | null>
   const live = await getLive(appid);
   if (live.anti_cheat && !live.anti_cheat_ok) return g;
   let opts = await readLaunchOptions(appid, isShortcut(appid));
+  // Decky Smooth Frames or LS Deck limits this game with its own MangoHud: the Mango Limiter has
+  // nothing to do there, so it does not go in, and an entry from before is taken out
+  if (live.frame_generation_by) {
+    if (opts.includes("decky-mango-limiter")) await applyLaunchOptions(appid, name, "", false);
+    return await getGame(appid, name);
+  }
   if (hasPart(opts, g)) {
     if (!g.attached) await setAttached(appid, name, true);
     return await getGame(appid, name);
@@ -980,7 +986,8 @@ function RemoveEverywhere() {
   const [busy, setBusy] = useState(false);
   const [count, setCount] = useState(0);
   useEffect(() => {
-    attachedGames().then((g) => setCount(Object.keys(g).length)).catch(() => {});
+    // games where the Mango Limiter is on alone (not those Smooth Frames or LS Deck limit)
+    attachedGames(true).then((g) => setCount(Object.keys(g).length)).catch(() => {});
   }, []);
   return (
     <PanelSection>
@@ -990,7 +997,8 @@ function RemoveEverywhere() {
           disabled={busy || count === 0}
           onClick={async () => {
             setBusy(true);
-            const games = await attachedGames();
+            // every entry of the Mango Limiter, also one left in a game of Smooth Frames or LS Deck
+            const games = await attachedGames(false);
             let failed = 0;
             for (const [appid, name] of Object.entries(games)) {
               try {
@@ -1003,7 +1011,7 @@ function RemoveEverywhere() {
               title: "Decky Mango Limiter",
               body: failed ? `Removed, except from ${failed} game(s).` : "Removed from every game's launch options.",
             });
-            setCount(failed);
+            setCount(Object.keys(await attachedGames(true)).length);
             setBusy(false);
           }}
         >
