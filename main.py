@@ -431,9 +431,11 @@ def write_in_place(path, text):
 
 
 def frame_generation_by(appid):
-    """Decky Smooth Frames or LS Deck generating frames in this game: they limit it themselves."""
+    """Decky Smooth Frames or LS Deck generating frames in this game, or holding its real frames in
+    Compare (frame generation paused, the limit stays): they limit it and set Steam's refresh rate
+    themselves. In Compare the Mango Limiter must stay out too, else both set the refresh rate."""
     for g in shared_game(PLUGIN_ID, appid):
-        if g.get("frame_generation"):
+        if g.get("frame_generation") or (g.get("limit") or 0) > 0:
             return g.get("name") or g.get("plugin")
     return None
 

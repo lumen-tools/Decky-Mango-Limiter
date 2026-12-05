@@ -1333,8 +1333,8 @@ function Content() {
         {live?.frame_generation_by && (
           <PanelSectionRow>
             <Note color={TONE.green}>
-              <b>{live.frame_generation_by}</b> generates frames in this game and limits its real frames itself, so the Mango
-              Limiter steps back here.
+              <b>{live.frame_generation_by}</b> generates frames in this game (or compares without them) and limits its real
+              frames itself, so the Mango Limiter steps back here.
             </Note>
           </PanelSectionRow>
         )}
