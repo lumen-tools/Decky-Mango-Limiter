@@ -21,6 +21,13 @@ MangoHud's Vulkan layer then loads into the game (from the game's next start) an
 as it is. MangoHud watches the file and re-reads it when it changes: the plugin rewrites it whenever you
 change a setting, so no restart is needed after the first one.
 
+To skip even that first restart, limit a game before it starts: **Manually activate for game** opens a
+list of the installed games (Steam and non-Steam, the most recently played first, with a search). A
+game switched on there gets its own profile with the limit on (starting from the global frame rate
+and method) and the launch option right away; switched off, its limit is turned off and the launch
+option taken out. Change the frame rate as usual once the game runs. OpenGL games are only found at
+their first start, so they still need one restart.
+
 MangoHud is **not** bundled: the plugin uses the MangoHud Vulkan layer installed on the system and says
 so when none is found. Vulkan games (and Proton games through DXVK / VKD3D-Proton) get MangoHud's
 Vulkan layer. Games that draw with OpenGL are found automatically on their first start with the limit
@@ -62,6 +69,9 @@ plugin is not running, the files say `fps_limit=0`, so games are never limited w
   installed on the system, not bundled. Not affiliated with MangoHud or Valve.
 - Plugin framework: [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) and its plugin
   template (BSD-3-Clause).
+- How the list of installed games for *Manually activate for game* is found is adapted from
+  [Decky LSFG-VK](https://github.com/xXJSONDeruloXx/decky-lsfg-vk) by Kurt Himebauch (BSD-3-Clause,
+  Copyright (c) 2025, Kurt Himebauch; licence text in `licenses/decky-lsfg-vk-LICENSE.txt`).
 
 ## License
 

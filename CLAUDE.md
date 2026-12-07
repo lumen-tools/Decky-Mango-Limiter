@@ -31,3 +31,10 @@ Decky-Plugin für das Steam Deck: begrenzt Spiele mit MangoHuds eigenem Limiter 
 
 - MangoHuds Vulkan-Ebene ist im Spielmodus von SteamOS vorhanden; das Limit greift („Limited by MangoHud: … FPS, Early“).
 - FPS- und Methoden-Änderungen wirken sofort (Neuladen der Datei). Nur beim ersten Mal braucht ein Spiel einen Neustart (Startoption); das ist so gewollt (Alternative wäre eine sichtbare Startoption von Hand).
+
+## „Manually activate for game“ (1.1.0)
+
+- Wunsch des Besitzers: Spiele vor dem Start ein- und ausschalten, ohne Neustart; der alte Weg (im laufenden Spiel einschalten, einmal neu starten) bleibt. Eigene Seite (`routerHook`, Route `/decky-mango-limiter/games`), Knopf „Manually activate for game“ im Panel. In der Liste nur An/Aus, Einstellungen erst im laufenden Spiel.
+- An: eigenes Profil mit Limit an (Startwerte aus Global) + Startoption sofort. Aus: Limit im eigenen Profil aus (damit ein globales Limit es nicht wieder einschaltet) + Startoption raus. Prüfungen vorher wie im laufenden Spiel: Anti-Cheat ohne Freigabe → nein; Smooth Frames/LS Deck begrenzen das Spiel → nein (`game_check`).
+- `src/games.tsx` und der Python-Block „lumen-tools installed games“ sind in LS Deck, Smooth Frames und Mango Limiter gleich. Die Spieleliste (appmanifest-Dateien aller Steam-Bibliotheken ohne Proton/Runtimes, dazu Steams Verknüpfungen per `GetAllShortcuts`) ist von Decky LSFG-VK übernommen (BSD-3-Clause, Kurt Himebauch): Hinweis in README, Code-Kommentaren und `licenses/decky-lsfg-vk-LICENSE.txt` (wird in die ZIP gepackt).
+

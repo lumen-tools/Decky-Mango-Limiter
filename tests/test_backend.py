@@ -89,6 +89,27 @@ check("fps_limit=35\n" in conf("570"), "frame generation off again: limited agai
 mine = [d for d in main.shared_read("smooth-frames") if d.get("plugin") == "mango-limiter"]
 check(mine and mine[0]["games"].get("570", {}).get("limit") == 35, "shared status: Steadyframe sees where we limit")
 
+# "Manually activate for game": the installed games and the checks before a game is turned on
+steam = os.path.join(home, ".local", "share", "Steam", "steamapps")
+lib2 = os.path.join(home, "sdcard")
+os.makedirs(steam, exist_ok=True)
+os.makedirs(os.path.join(lib2, "steamapps"), exist_ok=True)
+with open(os.path.join(steam, "libraryfolders.vdf"), "w") as fh:
+    fh.write('"libraryfolders"\n{\n\t"1"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n' % lib2)
+for folder, appid, name in ((steam, "1237970", "Titanfall 2"), (steam, "2805730", "Proton 9.0"),
+                            (os.path.join(lib2, "steamapps"), "1237950", "STAR WARS Battlefront II")):
+    with open(os.path.join(folder, f"appmanifest_{appid}.acf"), "w") as fh:
+        fh.write('"AppState"\n{\n\t"appid"\t\t"%s"\n\t"name"\t\t"%s"\n}\n' % (appid, name))
+games = run(p.installed_games())
+check([g for g in games if g["appid"] != "1238810"]  # 1238810: the anti-cheat test's game, no name
+      == [{"appid": "1237950", "name": "STAR WARS Battlefront II"}, {"appid": "1237970", "name": "Titanfall 2"}],
+      "installed games from every Steam library, Proton left out")
+main.shared_write("ls-deck", "LS Deck", {"1237970": {"frame_generation": True, "limit": 30, "output": 60}})
+check(run(p.game_check("1237970"))["frame_generation_by"] == "LS Deck", "game check: another plugin limits the game")
+check(run(p.game_check("1237950")) == {"anti_cheat": False, "anti_cheat_allowed": False, "frame_generation_by": ""},
+      "game check: free game")
+main.shared_remove("ls-deck")
+
 run(p._unload())
 check("fps_limit=0\n" in conf("570"), "plugin stops: no game is limited")
 run(p.attached("570", "Dota 2", False))

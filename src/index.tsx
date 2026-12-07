@@ -12,9 +12,10 @@ import {
   findModuleExport,
   staticClasses,
 } from "@decky/ui";
-import { callable, definePlugin, toaster } from "@decky/api";
+import { callable, definePlugin, routerHook, toaster } from "@decky/api";
 import { useEffect, useRef, useState } from "react";
 import { MdSpeed } from "react-icons/md";
+import { GamesPage, ListedGame, OpenGamesButton } from "./games";
 
 // ---------------------------------------------------------------------------------------------
 // backend
@@ -134,6 +135,10 @@ const steamTarget = callable<[appid: string], { limit: number; auto: boolean; ex
 const setAntiCheatAllowed = callable<[appid: string, allow: boolean], boolean>("set_anti_cheat_allowed");
 const antiCheatAllowedCount = callable<[], number>("anti_cheat_allowed_count");
 const resetAntiCheat = callable<[], number>("reset_anti_cheat");
+const installedGames = callable<[], { appid: string; name: string }[]>("installed_games");
+const gameCheck = callable<[string], { anti_cheat: boolean; anti_cheat_allowed: boolean; frame_generation_by: string }>(
+  "game_check",
+);
 
 // ---------------------------------------------------------------------------------------------
 // Steam launch options
@@ -1061,6 +1066,54 @@ function RemoveEverywhere() {
   );
 }
 
+// ---------------------------------------------------------------------------------------------
+// "Manually activate for game": limit a game before it starts (no restart needed)
+// ---------------------------------------------------------------------------------------------
+
+const GAMES_ROUTE = "/decky-mango-limiter/games";
+
+// On in the list: the game carries the limiter's launch option and its limit is on.
+async function limitedGames(): Promise<string[]> {
+  const attached = await attachedGames(false);
+  const out: string[] = [];
+  for (const appid of Object.keys(attached)) {
+    if ((await getGame(appid, attached[appid] || appName(appid))).enabled) out.push(appid);
+  }
+  return out;
+}
+
+// On: the game gets its own profile with the limit on (starting from the global frame rate and
+// method) and the launch option. Off: its limit is turned off (its own profile, so a global limit
+// does not put it back) and the launch option is taken out.
+async function setGameFromList(g: ListedGame, on: boolean): Promise<string | null> {
+  const cur = await getGame(g.appid, g.name);
+  if (on) {
+    const check = await gameCheck(g.appid);
+    if (check.anti_cheat && !check.anti_cheat_allowed)
+      return "uses anti-cheat. Start it and allow the Mango Limiter there first (at your own risk).";
+    if (check.frame_generation_by)
+      return `${check.frame_generation_by} limits this game. Change the limit there – only one per game.`;
+    const own = cur.profile ? cur : await ownProfile(g.appid, g.name);
+    const after = await setGame(g.appid, g.name, true, own.fps, own.method);
+    return (await applyLaunchOptions(g.appid, g.name, after.part, true, after.gl)) ? null : "could not change the launch options.";
+  }
+  const global = await getGlobal();
+  if (cur.profile || global.enabled) await setGame(g.appid, g.name, false, cur.fps, cur.method);
+  return (await applyLaunchOptions(g.appid, g.name, "", false)) ? null : "could not change the launch options.";
+}
+
+function GamesRoute() {
+  return (
+    <GamesPage
+      plugin="Mango Limiter"
+      installed={() => installedGames()}
+      enabledGames={limitedGames}
+      setGame={setGameFromList}
+      note="Turn the limit on for a game before you start it: the game gets its own profile with the limit on (starting from the global frame rate and method) and is limited from the first start, without a restart. Change the frame rate as usual once the game runs. Turning a game off here turns its limit off. OpenGL games still need one restart. You can still turn the limit on in a running game, then restart the game once."
+    />
+  );
+}
+
 function Content() {
   const [info, setInfo] = useState<Info | null>(null);
   const [global, setGlobalState] = useState<Settings | null>(null);
@@ -1301,11 +1354,12 @@ function Content() {
           )}
           <PanelSectionRow>
             <Note>
-              A game gets the limiter when it starts with the limit on; it applies from that game's next start. After that,
-              changes apply at once.
+              A game gets the limiter when it starts with the limit on; it applies from that game&apos;s next start. After that,
+              changes apply at once. To skip that restart, limit the game before it starts with Manually activate for game.
             </Note>
           </PanelSectionRow>
         </PanelSection>
+        <OpenGamesButton route={GAMES_ROUTE} description="Limit a game before it starts: no restart needed." />
         <AntiCheatReset />
         <RemoveEverywhere />
       </>
@@ -1413,6 +1467,7 @@ function Content() {
           </PanelSectionRow>
         )}
       </PanelSection>
+      <OpenGamesButton route={GAMES_ROUTE} description="Limit a game before it starts: no restart needed." />
       <AntiCheatReset />
       <RemoveEverywhere />
     </>
@@ -1423,6 +1478,7 @@ export default definePlugin(() => {
   getInfo()
     .then((i) => startSteamSync(i.refresh_rates))
     .catch(() => startSteamSync([]));
+  routerHook.addRoute(GAMES_ROUTE, GamesRoute, { exact: true });
   // A game that starts with the limit on gets the launch option (it applies from its next start).
   const reg = (window as any).SteamClient?.GameSessions?.RegisterForAppLifetimeNotifications?.(
     async (n: { unAppID: number; bRunning: boolean }) => {
@@ -1447,6 +1503,7 @@ export default definePlugin(() => {
     onDismount() {
       reg?.unregister?.();
       stopSteamSync();
+      routerHook.removeRoute(GAMES_ROUTE);
     },
   };
 });

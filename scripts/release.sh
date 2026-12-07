@@ -6,7 +6,7 @@ VER=$(python3 -c 'import json;print(json.load(open("package.json"))["version"])'
 STAGE=$(mktemp -d)/decky-mango-limiter
 mkdir -p "$STAGE"
 pnpm run build
-cp -r dist main.py plugin.json package.json LICENSE README.md "$STAGE/"
+cp -r dist main.py plugin.json package.json LICENSE licenses README.md "$STAGE/"
 rm -f "$STAGE/dist/"*.map
 mkdir -p release
 rm -f "release/Decky-Mango-Limiter-$VER.zip"
