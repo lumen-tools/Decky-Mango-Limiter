@@ -5,12 +5,13 @@ A frame rate limiter for the Steam Deck that uses **MangoHud's own limiter**:
 - **Early** waits right before a frame is shown: the flattest frame times (like RTSS' *front edge sync*).
 - **Late** waits right after it: the lowest input latency.
 
-Laid out like Steam's Performance menu: **Limit frame rate** (global, for every game), the frame rate,
-the method, and **Use per-game profile** while a game runs. Changes apply while the game runs.
+Simple like Steam's Performance menu: in a running game, **Limit frame rate**, the frame rate and the
+method. Each game is on or off by itself and keeps its own frame rate and method. Changes apply while
+the game runs.
 
 ## How it works
 
-The plugin adds one part to a game's launch options when the game starts with the limit on:
+The plugin adds one part to a game's launch options when you turn the limit on for it:
 
 ```
 MANGOHUD=1 MANGOHUD_CONFIGFILE=~/.config/decky-mango-limiter/<appid>.conf %command%
@@ -21,12 +22,15 @@ MangoHud's Vulkan layer then loads into the game (from the game's next start) an
 as it is. MangoHud watches the file and re-reads it when it changes: the plugin rewrites it whenever you
 change a setting, so no restart is needed after the first one.
 
-To skip even that first restart, limit a game before it starts: **Manually activate for game** opens a
-list of the installed games (Steam and non-Steam, the most recently played first, with a search). A
-game switched on there gets its own profile with the limit on (starting from the global frame rate
-and method) and the launch option right away; switched off, its limit is turned off and the launch
-option taken out. Change the frame rate as usual once the game runs. OpenGL games are only found at
-their first start, so they still need one restart.
+To skip even that first restart, turn games on before they start: **Manually activate for game** opens
+a list of the installed games (Steam and non-Steam, the most recently played first, with a search),
+with **Turn on all** and **Turn off all**. A game switched on there gets the launch option right away;
+switched off, its limit is turned off and the launch option taken out.
+
+A game turned on for the first time starts at the screen's highest refresh rate (60 on the LCD Deck, 90
+on the OLED Deck, more on other handhelds) with Early, like Steam's own frame limit: nothing changes
+until you lower the frame rate in the running game. So *Turn on all* only prepares every game. OpenGL
+games are only found at their first start, so they still need one restart.
 
 MangoHud is **not** bundled: the plugin uses the MangoHud Vulkan layer installed on the system and says
 so when none is found. Vulkan games (and Proton games through DXVK / VKD3D-Proton) get MangoHud's

@@ -1,6 +1,7 @@
 """Tests the backend without a Steam Deck: a fake decky module, a temporary home.
 usage: python3 tests/test_backend.py"""
 import asyncio
+import json
 import importlib.util
 import os
 import sys
@@ -36,29 +37,26 @@ asyncio.run(p._main())
 p.task.cancel()
 run = asyncio.run
 
-g = run(p.get_global())
-check(g == {"enabled": False, "fps": 40, "method": "early"}, "defaults: off, 40 FPS, early")
+g = run(p.get_game("570", "Dota 2"))
+check(not g["enabled"] and not g["profile"] and g["fps"] == 60 and g["method"] == "early",
+      "a game never turned on: off (turned on, it starts at the screen's highest rate, 60 on the LCD Deck, early)")
 check(main.launch_part("570") == f"MANGOHUD=1 MANGOHUD_CONFIGFILE={home}/.config/decky-mango-limiter/570.conf", "launch option part")
 
-run(p.set_global(True, 40, "early"))
 run(p.attached("570", "Dota 2", True))
+check("fps_limit=0\n" in conf("570"), "attached but off: fps_limit=0")
+run(p.set_game("570", "Dota 2", True, 40, "early"))
 check("fps_limit=40\n" in conf("570") and "fps_limit_method=early\n" in conf("570") and "no_display\n" in conf("570"),
-      "attached game: MangoHud file with the global limit, early, no display")
-run(p.set_global(True, 30, "late"))
-check("fps_limit=30\n" in conf("570") and "fps_limit_method=late\n" in conf("570"), "global change reaches the game's file")
-run(p.own_profile("570", "Dota 2"))
-run(p.set_game("570", "Dota 2", True, 60, "early"))
-run(p.set_global(True, 40, "late"))
-check("fps_limit=60\n" in conf("570") and "fps_limit_method=early\n" in conf("570"), "per-game profile wins over global")
-run(p.delete_profile("570"))
-check("fps_limit=40\n" in conf("570"), "without the profile: global again")
-run(p.set_global(False, 40, "late"))
+      "on: MangoHud file with the game's limit, early, no display")
+run(p.set_game("570", "Dota 2", True, 30, "late"))
+check("fps_limit=30\n" in conf("570") and "fps_limit_method=late\n" in conf("570"), "change reaches the game's file")
+run(p.set_game("570", "Dota 2", False, 30, "late"))
 check("fps_limit=0\n" in conf("570"), "limit off: fps_limit=0 (MangoHud stays loaded, no limit)")
-run(p.set_global(True, 40, "early"))
+check(run(p.get_game("570", ""))["fps"] == 30, "off keeps the frame rate for the next time")
+run(p.set_game("570", "Dota 2", True, 40, "early"))
 
 # the file is changed in place (MangoHud watches it)
 ino = os.stat(main.conf_path("570")).st_ino
-run(p.set_global(True, 35, "early"))
+run(p.set_game("570", "Dota 2", True, 35, "early"))
 check(os.stat(main.conf_path("570")).st_ino == ino, "file written in place (same inode)")
 
 # anti-cheat: game folder with BattlEye
@@ -66,6 +64,7 @@ lib = os.path.join(home, ".local/share/Steam/steamapps")
 os.makedirs(os.path.join(lib, "common/Game/BattlEye"))
 open(os.path.join(lib, "appmanifest_1238810.acf"), "w").write('"installdir" "Game"\n')
 run(p.attached("1238810", "Battlefield", True))
+run(p.set_game("1238810", "Battlefield", True, 35, "early"))
 check("fps_limit=0\n" in conf("1238810"), "anti-cheat game: no limit until allowed")
 run(p.set_anti_cheat_allowed("1238810", True))
 check("fps_limit=35\n" in conf("1238810"), "allowed: limited")
@@ -109,6 +108,20 @@ check(run(p.game_check("1237970"))["frame_generation_by"] == "LS Deck", "game ch
 check(run(p.game_check("1237950")) == {"anti_cheat": False, "anti_cheat_allowed": False, "frame_generation_by": ""},
       "game check: free game")
 main.shared_remove("ls-deck")
+
+# from 1.0.x (global settings): games with the launch option keep the global values as their own
+saved = open(main.SETTINGS_FILE).read()
+with open(main.SETTINGS_FILE, "w") as fh:
+    json.dump({"global": {"enabled": True, "fps": 45, "method": "late"},
+               "games": {"10": {"enabled": False, "fps": 50, "method": "early", "name": "Own"}},
+               "attached": {"10": "Own", "20": "Global"}}, fh)
+old = main.Store(None)
+old.load()
+check(old.data["games"]["20"] == {"enabled": True, "fps": 45, "method": "late", "name": "Global"}
+      and old.data["games"]["10"]["fps"] == 50 and "global" not in old.data and old.data["version"] == 2,
+      "1.0.x settings: a game on the global settings keeps them as its own, own profiles stay")
+with open(main.SETTINGS_FILE, "w") as fh:
+    fh.write(saved)
 
 run(p._unload())
 check("fps_limit=0\n" in conf("570"), "plugin stops: no game is limited")

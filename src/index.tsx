@@ -1,5 +1,6 @@
 // Decky Mango Limiter - Decky frontend.
-// Limits games with MangoHud's own frame limiter (early or late), with global and per-game settings.
+// Limits games with MangoHud's own frame limiter (early or late). Each game is on or off by itself,
+// with its own frame rate and method (no global settings since 1.1.0).
 // Launch-option helpers adapted from Decky Smooth Frames (same author).
 import {
   ButtonItem,
@@ -36,7 +37,8 @@ interface Settings {
   method: Method;
 }
 
-// The settings a game runs with: its own profile, or the global settings if it has none.
+// A game's settings. profile: false for a game that was never turned on (it is off; turned on, it
+// starts at the screen's highest refresh rate with Early, like Steam's own frame limit).
 interface Game extends Settings {
   appid: string;
   name: string;
@@ -64,12 +66,8 @@ interface Live {
 }
 
 const getInfo = callable<[], Info>("get_info");
-const getGlobal = callable<[], Settings>("get_global");
-const setGlobal = callable<[enabled: boolean, fps: number, method: Method], Settings>("set_global");
 const getGame = callable<[appid: string, name: string], Game>("get_game");
 const setGame = callable<[appid: string, name: string, enabled: boolean, fps: number, method: Method], Game>("set_game");
-const ownProfile = callable<[appid: string, name: string], Game>("own_profile");
-const deleteProfile = callable<[appid: string], Game>("delete_profile");
 const setAttached = callable<[appid: string, name: string, on: boolean], Game>("attached");
 const attachedGames = callable<[alone: boolean], Record<string, string>>("attached_games");
 const getLive = callable<[appid: string], Live>("get_live");
@@ -1044,6 +1042,9 @@ function RemoveEverywhere() {
             for (const [appid, name] of Object.entries(games)) {
               try {
                 if (!(await applyLaunchOptions(appid, name, "", false))) failed++;
+                // and off, else the game gets the launch option back at its next start
+                const g = await getGame(appid, name);
+                if (g.profile && g.enabled) await setGame(appid, name, false, g.fps, g.method);
               } catch {
                 failed++;
               }
@@ -1081,9 +1082,15 @@ async function limitedGames(): Promise<string[]> {
   return out;
 }
 
-// On: the game gets its own profile with the limit on (starting from the global frame rate and
-// method) and the launch option. Off: its limit is turned off (its own profile, so a global limit
-// does not put it back) and the launch option is taken out.
+// The screen's highest refresh rate (what Steam reports for the built-in screen, else the Deck's).
+async function highestFps(): Promise<number> {
+  const rates = screenRates((await getInfo()).refresh_rates);
+  return rates[rates.length - 1];
+}
+
+// On: the limit is on and the game gets the launch option now (a game turned on for the first time
+// starts at the screen's highest refresh rate with Early). Off: the limit is off and the launch
+// option is taken out. Its frame rate and method are kept for the next time.
 async function setGameFromList(g: ListedGame, on: boolean): Promise<string | null> {
   const cur = await getGame(g.appid, g.name);
   if (on) {
@@ -1092,12 +1099,12 @@ async function setGameFromList(g: ListedGame, on: boolean): Promise<string | nul
       return "uses anti-cheat. Start it and allow the Mango Limiter there first (at your own risk).";
     if (check.frame_generation_by)
       return `${check.frame_generation_by} limits this game. Change the limit there – only one per game.`;
-    const own = cur.profile ? cur : await ownProfile(g.appid, g.name);
-    const after = await setGame(g.appid, g.name, true, own.fps, own.method);
+    const after = cur.profile
+      ? await setGame(g.appid, g.name, true, cur.fps, cur.method)
+      : await setGame(g.appid, g.name, true, await highestFps(), "early");
     return (await applyLaunchOptions(g.appid, g.name, after.part, true, after.gl)) ? null : "could not change the launch options.";
   }
-  const global = await getGlobal();
-  if (cur.profile || global.enabled) await setGame(g.appid, g.name, false, cur.fps, cur.method);
+  if (cur.profile) await setGame(g.appid, g.name, false, cur.fps, cur.method);
   return (await applyLaunchOptions(g.appid, g.name, "", false)) ? null : "could not change the launch options.";
 }
 
@@ -1109,18 +1116,17 @@ function GamesView({ onBack }: { onBack: () => void }) {
       installed={() => installedGames()}
       enabledGames={limitedGames}
       setGame={setGameFromList}
-      note="Turn the limit on for a game before you start it: the game gets its own profile with the limit on (starting from the global frame rate and method) and is limited from the first start, without a restart. Change the frame rate as usual once the game runs. Turning a game off here turns its limit off. OpenGL games still need one restart. You can still turn the limit on in a running game, then restart the game once."
+      allButtons
+      note="Turn the limit on for a game before you start it: it is then limited from the first start, without a restart. A game turned on for the first time starts at the screen's highest refresh rate with Early, so nothing changes until you lower the frame rate in the running game. Off here: no limit and no launch option. OpenGL games still need one restart. You can still turn the limit on in a running game, then restart the game once."
     />
   );
 }
 
 function MainContent({ openGames }: { openGames: () => void }) {
   const [info, setInfo] = useState<Info | null>(null);
-  const [global, setGlobalState] = useState<Settings | null>(null);
   const [app, setApp] = useState<RunningApp | null>(currentApp());
   const [game, setGameState] = useState<Game | null>(null);
   const [live, setLive] = useState<Live | null>(null);
-  const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState<{ plugin: string; name: string }[]>([]);
   const missingSince = useRef<number>(0); // since when the game runs with the option but without MangoHud
   const [auto, setAuto] = useState(true);
@@ -1137,7 +1143,6 @@ function MainContent({ openGames }: { openGames: () => void }) {
 
   useEffect(() => {
     getInfo().then(setInfo);
-    getGlobal().then(setGlobalState);
     getSteamAuto().then(setAuto).catch(() => {});
     const t = window.setInterval(
       () =>
@@ -1192,7 +1197,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
     };
   }, [app?.appid]);
 
-  if (!info || !global)
+  if (!info)
     return (
       <PanelSection>
         <PanelSectionRow>
@@ -1216,22 +1221,15 @@ function MainContent({ openGames }: { openGames: () => void }) {
     return v > prev ? up : down; // jump over the gap in the direction the slider moves
   };
 
-  // Like Steam's Performance menu: the controls edit the global settings, or, with "Use per-game
-  // profile" on, the running game's own profile. Changes apply at once (MangoHud re-reads its file).
-  const perGame = !!app && !!game && game.profile;
-  const current: Settings = perGame && game ? game : global;
+  // The controls edit the running game's settings. Changes apply at once (MangoHud re-reads its file).
   const save = (s: Settings, now = false) => {
+    if (!app || !game) return;
     if (saveTimer.current) window.clearTimeout(saveTimer.current);
-    if (perGame && app && game) setGameState({ ...game, ...s });
-    else setGlobalState(s);
+    setGameState({ ...game, ...s });
     const doSave = async () => {
-      if (perGame && app) setGameState(await setGame(app.appid, app.name, s.enabled, s.fps, s.method));
-      else {
-        setGlobalState(await setGlobal(s.enabled, s.fps, s.method));
-        if (app) setGameState(await getGame(app.appid, app.name));
-      }
+      setGameState(await setGame(app.appid, app.name, s.enabled, s.fps, s.method));
       // turning the limit on while a game runs: the game gets the launch option now
-      if (app && s.enabled) {
+      if (s.enabled) {
         const g = await ensureAttached(app.appid, app.name);
         if (g) setGameState(g);
       }
@@ -1239,15 +1237,6 @@ function MainContent({ openGames }: { openGames: () => void }) {
     };
     if (now) doSave();
     else saveTimer.current = window.setTimeout(doSave, 300);
-  };
-
-  const run = async (f: () => Promise<Game>) => {
-    setBusy(true);
-    try {
-      setGameState(await f());
-    } finally {
-      setBusy(false);
-    }
   };
 
   // Decky Smooth Frames or LS Deck limits the running game: said first, so the settings below
@@ -1258,41 +1247,36 @@ function MainContent({ openGames }: { openGames: () => void }) {
       {app && game && (
         <PanelSectionRow>
           <ToggleField
-            label="Use per-game profile"
-            description={perGame ? `Settings for ${app.name} only.` : `${app.name} uses the global settings.`}
-            checked={perGame}
-            disabled={busy}
-            onChange={(on: boolean) => run(() => (on ? ownProfile(app.appid, app.name) : deleteProfile(app.appid)))}
+            label="Limit frame rate"
+            description={app.name}
+            checked={game.enabled}
+            // a game turned on for the first time starts at the screen's highest refresh rate with
+            // Early (like Steam's own frame limit): nothing changes until the frame rate is lowered
+            onChange={(on: boolean) =>
+              save(game.profile ? { ...game, enabled: on } : { enabled: on, fps: maxFps, method: "early" }, true)
+            }
           />
         </PanelSectionRow>
       )}
-      <PanelSectionRow>
-        <ToggleField
-          label="Limit frame rate"
-          description={perGame && app ? app.name : "Global"}
-          checked={current.enabled}
-          onChange={(on: boolean) => save({ ...current, enabled: on }, true)}
-        />
-      </PanelSectionRow>
-      {current.enabled && (
+      {app && game && game.enabled && (
         <>
           <PanelSectionRow>
             <SliderField
               label="Frame rate"
-              value={current.fps}
+              value={game.fps}
               min={20}
               max={maxFps}
               step={1}
               showValue
-              onChange={(v: number) => save({ ...current, fps: snapFps(v, current.fps) })}
+              onChange={(v: number) => save({ ...game, fps: snapFps(v, game.fps) })}
             />
           </PanelSectionRow>
           <PanelSectionRow>
             <DropdownItem
               label="Method"
               rgOptions={METHOD_OPTIONS}
-              selectedOption={current.method}
-              onChange={(o: { data: Method }) => save({ ...current, method: o.data }, true)}
+              selectedOption={game.method}
+              onChange={(o: { data: Method }) => save({ ...game, method: o.data }, true)}
             />
           </PanelSectionRow>
         </>
@@ -1347,15 +1331,10 @@ function MainContent({ openGames }: { openGames: () => void }) {
         {settingsSection}
         <PanelSection>
           {noMango}
-          {global.enabled && (
-            <PanelSectionRow>
-              <SteamPart fps={global.fps} rates={rates} auto={auto} external={false} note="" problem="" vrr={steamNote.vrr} />
-            </PanelSectionRow>
-          )}
           <PanelSectionRow>
             <Note>
-              A game gets the limiter when it starts with the limit on; it applies from that game&apos;s next start. After that,
-              changes apply at once. To skip that restart, limit the game before it starts with Manually activate for game.
+              Start a game to limit it: the limit applies from that game&apos;s next start, after that changes apply at once.
+              To skip that restart, turn games on before they start with Manually activate for game.
             </Note>
           </PanelSectionRow>
         </PanelSection>

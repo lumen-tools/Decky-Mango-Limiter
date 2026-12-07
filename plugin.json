@@ -10,7 +10,7 @@
       "mangohud",
       "performance"
     ],
-    "description": "Frame rate limiter for the Steam Deck using MangoHud's own limiter: Early (smoothest frame times) or Late (lowest latency), global and per-game settings, changes apply while the game runs. Uses the MangoHud installed on the system; not affiliated with MangoHud or Valve.",
+    "description": "Frame rate limiter for the Steam Deck using MangoHud's own limiter: Early (smoothest frame times) or Late (lowest latency), each game on or off with its own settings, changes apply while the game runs. Uses the MangoHud installed on the system; not affiliated with MangoHud or Valve.",
     "image": ""
   }
 }

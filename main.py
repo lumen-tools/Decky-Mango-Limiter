@@ -414,7 +414,10 @@ def refresh_rates(model):
 
 
 def default_fps(model):
-    return 45 if model == "oled" else 40
+    """A game that is turned on for the first time starts at the screen's highest refresh rate, like
+    Steam's own frame limit: nothing changes until the user lowers it. (The frontend passes the
+    highest rate Steam reports, also on other handhelds; this is the fallback.)"""
+    return refresh_rates(model)[-1]
 
 
 def valid_appid(appid):
@@ -516,13 +519,19 @@ def frame_generation_by(appid):
     return None
 
 
+SETTINGS_VERSION = 2
+
+
 class Store:
-    """settings.json: {"global": {...}, "games": {appid: {...}}, "attached": {appid: name}}.
-    "games" holds per-game profiles; "attached" the games whose launch options carry the limiter."""
+    """settings.json: {"version": 2, "games": {appid: {...}}, "attached": {appid: name}}.
+    "games" holds each game's settings (on/off, frame rate, method); a game without an entry is off.
+    "attached": the games whose launch options carry the limiter.
+    Up to 1.0.x there were global settings for every game without its own profile (version 1). They
+    are gone: each game is on or off by itself (owner's decision, 1.1.0)."""
 
     def __init__(self, model=None):
         self.model = model
-        self.data = {"global": _clean({}, model), "games": {}, "attached": {}, "steam_auto": True, "gl": {}}
+        self.data = {"version": SETTINGS_VERSION, "games": {}, "attached": {}, "steam_auto": True, "gl": {}}
 
     def load(self):
         try:
@@ -530,12 +539,18 @@ class Store:
                 raw = json.load(fh)
         except (OSError, ValueError):
             raw = {}
-        self.data["global"] = _clean(raw.get("global"), self.model)
         self.data["games"] = {}
         for appid, g in (raw.get("games") or {}).items():
             if str(appid).isdigit() and isinstance(g, dict):
                 self.data["games"][str(appid)] = {**_clean(g, self.model), "name": str(g.get("name") or "")}
         self.data["attached"] = {str(a): str(n) for a, n in (raw.get("attached") or {}).items() if str(a).isdigit()}
+        if raw and int(raw.get("version") or 1) < SETTINGS_VERSION:
+            # from 1.0.x: every game that carries the limiter and followed the global settings
+            # keeps them as its own, so nothing changes for it
+            old = _clean(raw.get("global"), self.model)
+            for appid, name in self.data["attached"].items():
+                self.data["games"].setdefault(appid, {**old, "name": name})
+        self.data["version"] = SETTINGS_VERSION
         # games that draw with OpenGL: MangoHud joins them through its "mangohud" command
         self.data["gl"] = {str(a): str(n) for a, n in (raw.get("gl") or {}).items() if str(a).isdigit()}
         self.data["steam_auto"] = raw.get("steam_auto", True) is not False
@@ -549,8 +564,10 @@ class Store:
 
     # --- what applies to a game
     def effective(self, appid):
+        """The game's settings; "profile": False for a game that was never turned on (it is off)."""
         g = self.data["games"].get(appid)
-        return {**(g if g else self.data["global"]), "profile": bool(g)}
+        return {**(g if g else _clean({"enabled": False, "fps": default_fps(self.model)}, self.model)),
+                "profile": bool(g)}
 
     def game_view(self, appid, name=""):
         appid = valid_appid(appid)
@@ -820,15 +837,6 @@ class Plugin:
         return {"model": self.model, "refresh_rates": refresh_rates(self.model), "default_fps": default_fps(self.model),
                 "layer": layer, "conf_dir": CONF_DIR}
 
-    # --- global settings
-    async def get_global(self) -> dict:
-        return dict(self.store.data["global"])
-
-    async def set_global(self, enabled: bool, fps: float, method: str) -> dict:
-        self.store.data["global"] = _clean({"enabled": enabled, "fps": fps, "method": method}, self.model)
-        await self._run(self._save_and_write)
-        return dict(self.store.data["global"])
-
     # --- one game
     async def installed_games(self) -> list:
         """The installed Steam games, for "Manually activate for game"."""
@@ -852,18 +860,6 @@ class Plugin:
                                            "name": name}
         await self._run(self._save_and_write)
         return self.store.game_view(appid, name)
-
-    async def own_profile(self, appid: str, name: str) -> dict:
-        """The game gets its own settings, starting from the global ones."""
-        appid = valid_appid(appid)
-        g = self.store.data["global"]
-        return await self.set_game(appid, name, g["enabled"], g["fps"], g["method"])
-
-    async def delete_profile(self, appid: str) -> dict:
-        appid = valid_appid(appid)
-        self.store.data["games"].pop(appid, None)
-        await self._run(self._save_and_write)
-        return self.store.game_view(appid)
 
     async def attached(self, appid: str, name: str, on: bool) -> dict:
         """The frontend added (on) or removed the limiter's launch option for this game."""
