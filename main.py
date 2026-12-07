@@ -474,10 +474,11 @@ def launch_part(appid):
     return f"MANGOHUD=1 MANGOHUD_CONFIGFILE={conf_path(appid)}"
 
 
-def conf_text(name, limit, method):
+def conf_text(name, limit, method, stamp=""):
     return (
         f"# Decky Mango Limiter - {name}\n"
         "# Written by the plugin (changes here are overwritten). fps_limit=0: no limit.\n"
+        + (f"# reloaded {stamp}\n" if stamp else "") +
         "no_display\n"
         f"fps_limit={int(limit)}\n"
         f"fps_limit_method={method}\n"
@@ -860,6 +861,22 @@ class Plugin:
                                            "name": name}
         await self._run(self._save_and_write)
         return self.store.game_view(appid, name)
+
+    async def reload_config(self, appid: str) -> bool:
+        """Makes MangoHud read the game's file again (its file watcher sees the change), once the game
+        runs with MangoHud. Some games (seen with Grand Mountain Adventure, Unity) ignore the limit
+        MangoHud reads at their start but take it when the file is read again while they run; for
+        all others this changes nothing. The next update writes the file without the line again."""
+        appid = valid_appid(appid)
+        if appid not in self.store.data["attached"]:
+            return False
+        limit, _ = self.store.limit_for(appid)
+        name = self.store.data["attached"].get(appid) or appid
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        await self._run(write_in_place, conf_path(appid),
+                        conf_text(name, limit, self.store.effective(appid)["method"], stamp))
+        decky.logger.info(f"game {appid}: MangoHud reads its file again (limit {limit})")
+        return True
 
     async def attached(self, appid: str, name: str, on: bool) -> dict:
         """The frontend added (on) or removed the limiter's launch option for this game."""

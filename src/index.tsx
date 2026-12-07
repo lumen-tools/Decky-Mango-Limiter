@@ -71,6 +71,29 @@ const setGame = callable<[appid: string, name: string, enabled: boolean, fps: nu
 const setAttached = callable<[appid: string, name: string, on: boolean], Game>("attached");
 const attachedGames = callable<[alone: boolean], Record<string, string>>("attached_games");
 const getLive = callable<[appid: string], Live>("get_live");
+const reloadConfig = callable<[appid: string], boolean>("reload_config");
+
+// Once MangoHud is in a started game, it reads the game's file once more. Some games (seen with
+// Grand Mountain Adventure, Unity) ignore the limit MangoHud reads at their start and only take it
+// when the file is read again while they run; for all others this changes nothing.
+async function reloadWhenLoaded(appid: string): Promise<void> {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  for (let i = 0; i < 60; i++) {
+    await wait(2000);
+    let l: Live;
+    try {
+      l = await getLive(appid);
+    } catch {
+      return;
+    }
+    if (!l.running) return;
+    if (l.loaded) {
+      await wait(3000); // the game has set up its window meanwhile
+      if (await reloadConfig(appid).catch(() => false)) log(`Game ${appid}: MangoHud reads its file again after the start`);
+      return;
+    }
+  }
+}
 const pluginsRunning = callable<[], string[]>("plugins_running");
 const setGl = callable<[appid: string, name: string, on: boolean], Game>("set_gl");
 const graphics = callable<[appid: string], { running: boolean; opengl: boolean; vulkan: boolean; mangohud_command: boolean }>(
@@ -1474,6 +1497,7 @@ export default definePlugin(() => {
         const after = await ensureAttached(appid, name);
         if (!before.attached && after?.attached)
           toaster.toast({ title: "Decky Mango Limiter", body: `Set up for ${name}: limited from its next start.` });
+        else if (before.attached && after?.enabled) reloadWhenLoaded(appid);
       } catch {
         /* the game runs without the limiter */
       }
