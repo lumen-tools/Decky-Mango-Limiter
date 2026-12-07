@@ -735,6 +735,23 @@ def game_processes(appid):
     return pids
 
 
+def remove_stale_confs(attached):
+    """Deletes the MangoHud files of games that no longer carry the launch option and do not run
+    (a running game keeps its file: MangoHud in it follows that file)."""
+    try:
+        names = os.listdir(CONF_DIR)
+    except OSError:
+        return
+    for fname in names:
+        appid = fname[:-5] if fname.endswith(".conf") else ""
+        if not appid.isdigit() or appid in attached or game_processes(appid):
+            continue
+        try:
+            os.remove(os.path.join(CONF_DIR, fname))
+        except OSError:
+            pass
+
+
 def started_with(pids, marker=b"decky-mango-limiter"):
     """Whether the game was started with the limiter's launch option (its MangoHud file), or with
     marker in its environment."""
@@ -825,6 +842,7 @@ class Plugin:
             os.makedirs(CONF_DIR, exist_ok=True)
             _chown_user(CONF_DIR)
             self.store.write_configs()
+            remove_stale_confs(self.store.data["attached"])
         except Exception as err:  # noqa: BLE001
             decky.logger.error(f"startup write failed: {err}")
         self.task = asyncio.get_running_loop().create_task(self._beat())
@@ -862,6 +880,16 @@ class Plugin:
     def _save_and_write(self):
         self.store.save()
         self.store.write_configs()
+        remove_stale_confs(self.store.data["attached"])
+
+    def _release(self, appid):
+        """The launch option left the game: no limit at once. A running game keeps MangoHud (loaded at
+        its start) and its file, so the limit can come back without a restart; deleting the file would
+        leave MangoHud with the last limit. The file goes once the game has ended."""
+        path = conf_path(appid)
+        if os.path.exists(path):
+            write_in_place(path, conf_text(self.store.game_view(appid)["name"] or appid, 0,
+                                           self.store.effective(appid)["method"]))
 
     # --- information
     async def get_info(self) -> dict:
@@ -900,10 +928,7 @@ class Plugin:
             self.store.data["attached"][appid] = name or self.store.data["attached"].get(appid, "")
         else:
             self.store.data["attached"].pop(appid, None)
-            try:
-                os.remove(conf_path(appid))
-            except OSError:
-                pass
+            await self._run(self._release, appid)
         await self._run(self._save_and_write)
         return self.store.game_view(appid, name)
 

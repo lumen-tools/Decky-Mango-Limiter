@@ -1269,6 +1269,11 @@ function MainContent({ openGames }: { openGames: () => void }) {
       if (s.enabled) {
         const g = await ensureAttached(app.appid, app.name);
         if (g) setGameState(g);
+      } else {
+        // off: the launch option leaves at once (as in LS Deck and Smooth Frames). The running game
+        // keeps MangoHud until it ends, so turning the limit on again works without a restart.
+        await applyLaunchOptions(app.appid, app.name, "", false);
+        setGameState(await getGame(app.appid, app.name));
       }
       syncSteam().catch(() => {});
     };

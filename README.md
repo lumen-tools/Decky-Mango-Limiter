@@ -22,6 +22,10 @@ MangoHud's Vulkan layer then loads into the game (from the game's next start) an
 as it is. MangoHud watches the file and re-reads it when it changes: the plugin rewrites it whenever you
 change a setting, so no restart is needed after the first one.
 
+Turning **Limit frame rate** off in a running game ends the limit at once and takes the launch option
+out right away, as LS Deck and Decky Smooth Frames do. MangoHud stays in the game until it ends, so
+turning the limit on again in the same session works at once too (an easy A/B comparison).
+
 To skip even that first restart, turn games on before they start: **Manually activate for game** opens
 a list of the installed games (Steam and non-Steam, the most recently played first, with a search),
 with **Turn on all** and **Turn off all**. A game switched on there gets the launch option right away;
