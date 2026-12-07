@@ -1176,6 +1176,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
   const [game, setGameState] = useState<Game | null>(null);
   const [live, setLive] = useState<Live | null>(null);
   const [stale, setStale] = useState<{ plugin: string; name: string }[]>([]);
+  const [toggleKey, setToggleKey] = useState(0); // a new key draws the toggle anew when a change is refused
   const [auto, setAuto] = useState(true);
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -1283,6 +1284,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
       {app && game && (
         <PanelSectionRow>
           <ToggleField
+            key={toggleKey}
             label="Limit frame rate"
             description={app.name}
             checked={game.enabled}
@@ -1291,6 +1293,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
             onChange={async (on: boolean) => {
               const other = on ? await otherFrameGen(app.appid) : null;
               if (other) {
+                setToggleKey((n) => n + 1); // the toggle goes back
                 toaster.toast({ title: "Decky Mango Limiter", body: `${other} is on for this game. Turn it off there first – only one per game.` });
                 return;
               }

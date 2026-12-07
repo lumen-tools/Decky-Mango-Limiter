@@ -1,6 +1,6 @@
 {
   "name": "decky-mango-limiter",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Frame rate limiter for the Steam Deck with MangoHud's own limiter (early or late): each game on or off with its own settings.",
   "type": "module",
   "scripts": {
