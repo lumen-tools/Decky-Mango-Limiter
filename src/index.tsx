@@ -71,6 +71,38 @@ const setGame = callable<[appid: string, name: string, enabled: boolean, fps: nu
 const setAttached = callable<[appid: string, name: string, on: boolean], Game>("attached");
 const attachedGames = callable<[alone: boolean], Record<string, string>>("attached_games");
 const getLive = callable<[appid: string], Live>("get_live");
+
+// After a game's start, also with the panel closed: a game that started with the limiter but draws
+// with OpenGL (MangoHud's Vulkan layer is not in it) gets MangoHud's command right away, from its
+// next start. Before, only the open panel switched it, after 20 s.
+const watching = new Set<string>();
+async function switchToOpenGL(appid: string, name: string): Promise<void> {
+  if (watching.has(appid)) return;
+  watching.add(appid);
+  try {
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const l = await getLive(appid);
+      if (!l.running || l.loaded) return;
+      if (!l.with_option || !l.opengl) continue;
+      const g = await getGame(appid, name);
+      if (!g.enabled || g.gl) return;
+      if (!l.mangohud_command) {
+        log(`Game ${appid} draws with OpenGL, but MangoHud's command is not installed`);
+        return;
+      }
+      await setGl(appid, name, true);
+      await ensureAttached(appid, name);
+      log(`Game ${appid} draws with OpenGL: launch option now with MangoHud's command`);
+      toaster.toast({ title: "Decky Mango Limiter", body: `${name} uses OpenGL: restart it once more to limit it.` });
+      return;
+    }
+  } catch {
+    /* the game runs without the limiter */
+  } finally {
+    watching.delete(appid);
+  }
+}
 const pluginsRunning = callable<[], string[]>("plugins_running");
 const setGl = callable<[appid: string, name: string, on: boolean], Game>("set_gl");
 const graphics = callable<[appid: string], { running: boolean; opengl: boolean; vulkan: boolean; mangohud_command: boolean }>(
@@ -1128,7 +1160,6 @@ function MainContent({ openGames }: { openGames: () => void }) {
   const [game, setGameState] = useState<Game | null>(null);
   const [live, setLive] = useState<Live | null>(null);
   const [stale, setStale] = useState<{ plugin: string; name: string }[]>([]);
-  const missingSince = useRef<number>(0); // since when the game runs with the option but without MangoHud
   const [auto, setAuto] = useState(true);
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -1171,22 +1202,11 @@ function MainContent({ openGames }: { openGames: () => void }) {
       const l = await getLive(app.appid);
       if (stop) return;
       setLive(l);
-      // An OpenGL game: the Vulkan layer never joins it. After 20 s with the launch option and
-      // without MangoHud, the game gets MangoHud's command instead (from its next start).
-      if (l.running && l.with_option && !l.loaded) {
-        missingSince.current ||= Date.now();
-        if (Date.now() - missingSince.current > 20000 && l.opengl && l.mangohud_command) {
-          const g = await getGame(app.appid, app.name);
-          if (g.enabled && !g.gl) {
-            await setGl(app.appid, app.name, true);
-            const after = await ensureAttached(app.appid, app.name);
-            if (after) setGameState(after);
-            log(`Game ${app.appid} draws with OpenGL: launch option now with MangoHud's command`);
-            toaster.toast({ title: "Decky Mango Limiter", body: `${app.name} uses OpenGL: restart it once more to limit it.` });
-          }
-        }
-      } else {
-        missingSince.current = 0;
+      // An OpenGL game: the Vulkan layer never joins it; it gets MangoHud's command instead (from
+      // its next start). switchToOpenGL does that (also with the panel closed); the panel shows it.
+      if (l.running && l.with_option && !l.loaded && l.opengl) {
+        await switchToOpenGL(app.appid, app.name);
+        if (!stop) setGameState(await getGame(app.appid, app.name));
       }
     };
     poll();
@@ -1474,6 +1494,7 @@ export default definePlugin(() => {
         const after = await ensureAttached(appid, name);
         if (!before.attached && after?.attached)
           toaster.toast({ title: "Decky Mango Limiter", body: `Set up for ${name}: limited from its next start.` });
+        else if (after?.enabled && after.attached && !after.gl) switchToOpenGL(appid, name);
       } catch {
         /* the game runs without the limiter */
       }
