@@ -305,6 +305,20 @@ const OTHER_WRAPPERS = [
   { plugin: "ls-deck", name: "LS Deck", re: /\S*ls-deck-run(?:\s+\d+)?\s*/g },
 ];
 
+// Only one lumen-tools plugin (or other frame generation tool) per game: a game that carries one of
+// these in its launch options is not turned on here (turn it off there first).
+const FRAME_GEN_TOOLS = [
+  { match: "ls-deck-run", name: "LS Deck" },
+  { match: "smooth-frames-run", name: "Decky Smooth Frames" },
+  { match: "mako-run", name: "MAKO" },
+  { match: "mako-launch", name: "MAKO" },
+  { match: "lsfg-vk", name: "lsfg-vk" },
+];
+async function otherFrameGen(appid: string): Promise<string | null> {
+  const opts = await readLaunchOptions(appid, isShortcut(appid)).catch(() => "");
+  return FRAME_GEN_TOOLS.find((t) => opts.includes(t.match))?.name ?? null;
+}
+
 async function staleWrappers(appid: string): Promise<{ plugin: string; name: string }[]> {
   const opts = await readLaunchOptions(appid, isShortcut(appid));
   const running = await pluginsRunning();
@@ -1131,6 +1145,8 @@ async function setGameFromList(g: ListedGame, on: boolean): Promise<string | nul
       return "uses anti-cheat. Start it and allow the Mango Limiter there first (at your own risk).";
     if (check.frame_generation_by)
       return `${check.frame_generation_by} limits this game. Change the limit there – only one per game.`;
+    const other = await otherFrameGen(g.appid);
+    if (other) return `${other} is on for this game. Turn it off there first – only one per game.`;
     const after = cur.profile
       ? await setGame(g.appid, g.name, true, cur.fps, cur.method)
       : await setGame(g.appid, g.name, true, await highestFps(), "early");
@@ -1272,9 +1288,14 @@ function MainContent({ openGames }: { openGames: () => void }) {
             checked={game.enabled}
             // a game turned on for the first time starts at the screen's highest refresh rate with
             // Early (like Steam's own frame limit): nothing changes until the frame rate is lowered
-            onChange={(on: boolean) =>
-              save(game.profile ? { ...game, enabled: on } : { enabled: on, fps: maxFps, method: "early" }, true)
-            }
+            onChange={async (on: boolean) => {
+              const other = on ? await otherFrameGen(app.appid) : null;
+              if (other) {
+                toaster.toast({ title: "Decky Mango Limiter", body: `${other} is on for this game. Turn it off there first – only one per game.` });
+                return;
+              }
+              save(game.profile ? { ...game, enabled: on } : { enabled: on, fps: maxFps, method: "early" }, true);
+            }}
           />
         </PanelSectionRow>
       )}
