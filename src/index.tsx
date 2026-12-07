@@ -12,7 +12,7 @@ import {
   findModuleExport,
   staticClasses,
 } from "@decky/ui";
-import { callable, definePlugin, routerHook, toaster } from "@decky/api";
+import { callable, definePlugin, toaster } from "@decky/api";
 import { useEffect, useRef, useState } from "react";
 import { MdSpeed } from "react-icons/md";
 import { GamesPage, ListedGame, OpenGamesButton } from "./games";
@@ -1070,7 +1070,6 @@ function RemoveEverywhere() {
 // "Manually activate for game": limit a game before it starts (no restart needed)
 // ---------------------------------------------------------------------------------------------
 
-const GAMES_ROUTE = "/decky-mango-limiter/games";
 
 // On in the list: the game carries the limiter's launch option and its limit is on.
 async function limitedGames(): Promise<string[]> {
@@ -1102,9 +1101,10 @@ async function setGameFromList(g: ListedGame, on: boolean): Promise<string | nul
   return (await applyLaunchOptions(g.appid, g.name, "", false)) ? null : "could not change the launch options.";
 }
 
-function GamesRoute() {
+function GamesView({ onBack }: { onBack: () => void }) {
   return (
     <GamesPage
+      onBack={onBack}
       plugin="Mango Limiter"
       installed={() => installedGames()}
       enabledGames={limitedGames}
@@ -1114,7 +1114,7 @@ function GamesRoute() {
   );
 }
 
-function Content() {
+function MainContent({ openGames }: { openGames: () => void }) {
   const [info, setInfo] = useState<Info | null>(null);
   const [global, setGlobalState] = useState<Settings | null>(null);
   const [app, setApp] = useState<RunningApp | null>(currentApp());
@@ -1359,7 +1359,7 @@ function Content() {
             </Note>
           </PanelSectionRow>
         </PanelSection>
-        <OpenGamesButton route={GAMES_ROUTE} description="Limit a game before it starts: no restart needed." />
+        <OpenGamesButton onOpen={openGames} description="Limit a game before it starts: no restart needed." />
         <AntiCheatReset />
         <RemoveEverywhere />
       </>
@@ -1467,18 +1467,23 @@ function Content() {
           </PanelSectionRow>
         )}
       </PanelSection>
-      <OpenGamesButton route={GAMES_ROUTE} description="Limit a game before it starts: no restart needed." />
+      <OpenGamesButton onOpen={openGames} description="Limit a game before it starts: no restart needed." />
       <AntiCheatReset />
       <RemoveEverywhere />
     </>
   );
 }
 
+// The plugin's panel: its settings, or the list of "Manually activate for game" in the same panel.
+function Content() {
+  const [games, setGames] = useState(false);
+  return games ? <GamesView onBack={() => setGames(false)} /> : <MainContent openGames={() => setGames(true)} />;
+}
+
 export default definePlugin(() => {
   getInfo()
     .then((i) => startSteamSync(i.refresh_rates))
     .catch(() => startSteamSync([]));
-  routerHook.addRoute(GAMES_ROUTE, GamesRoute, { exact: true });
   // A game that starts with the limit on gets the launch option (it applies from its next start).
   const reg = (window as any).SteamClient?.GameSessions?.RegisterForAppLifetimeNotifications?.(
     async (n: { unAppID: number; bRunning: boolean }) => {
@@ -1503,7 +1508,6 @@ export default definePlugin(() => {
     onDismount() {
       reg?.unregister?.();
       stopSteamSync();
-      routerHook.removeRoute(GAMES_ROUTE);
     },
   };
 });
