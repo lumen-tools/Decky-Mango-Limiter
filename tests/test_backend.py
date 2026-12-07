@@ -59,12 +59,23 @@ ino = os.stat(main.conf_path("570")).st_ino
 run(p.set_game("570", "Dota 2", True, 35, "early"))
 check(os.stat(main.conf_path("570")).st_ino == ino, "file written in place (same inode)")
 
-# after a game's start: another frame rate for a moment, then the right one (what the slider does)
-check(run(p.kick_after_start("570", 0)) and "# reloaded start 2\n" in conf("570") and "fps_limit=35\n" in conf("570")
-      and os.stat(main.conf_path("570")).st_ino == ino, "after the start: right limit again, file in place")
-p.store.write_configs()
-check("# reloaded " not in conf("570"), "the next update writes the file without that line")
-check(not run(p.kick_after_start("99999", 0)), "only games with the launch option")
+# the game's own processes: MangoHud only in Wine's helpers (Grand Mountain Adventure, Proton, OpenGL)
+fake_procs = {
+    1: ("explorer.exe", "c:\\windows\\system32\\explorer.exe /desktop", "libGL.so.1 libvulkan.so.1 libMangoHud.so"),
+    2: ("xalia.exe", "\\\\?\\z:\\...\\xalia\\xalia.exe", "libvulkan.so.1 libMangoHud.so"),
+    3: ("gma_wonderlands", "d:\\steamapps\\common\\gma wonderlands\\gma_wonderlands.exe", "libGL.so.1 opengl32.dll opengl32.so"),
+    4: ("services.exe", "c:\\windows\\system32\\services.exe", "libGL.so.1"),
+}
+real_info = main._proc_info
+main._proc_info = lambda pid: fake_procs.get(pid)
+check(not main.mangohud_loaded([1, 2, 3, 4]), "MangoHud only in Wine's helpers: not loaded in the game")
+check(main.graphics_apis([1, 2, 3, 4]) == (True, False), "the game draws with OpenGL (Wine's opengl32), no Vulkan")
+fake_procs[5] = ("game.exe", "c:\\game\\game.exe", "libGL.so.1 d3d11.dll dxgi.dll winevulkan.so libvulkan.so.1 libMangoHud.so")
+check(main.mangohud_loaded([1, 5]) and main.graphics_apis([4, 5]) == (False, True),
+      "a DXVK game: MangoHud in it, Vulkan, no OpenGL (libGL alone does not count under Proton)")
+fake_procs[6] = ("hotlinegl", "/games/hotline/hotlinegl", "libGL.so.1 libGLX.so.0")
+check(main.graphics_apis([6]) == (True, False), "a native OpenGL game")
+main._proc_info = real_info
 
 # anti-cheat: game folder with BattlEye
 lib = os.path.join(home, ".local/share/Steam/steamapps")

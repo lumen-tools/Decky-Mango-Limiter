@@ -71,37 +71,6 @@ const setGame = callable<[appid: string, name: string, enabled: boolean, fps: nu
 const setAttached = callable<[appid: string, name: string, on: boolean], Game>("attached");
 const attachedGames = callable<[alone: boolean], Record<string, string>>("attached_games");
 const getLive = callable<[appid: string], Live>("get_live");
-const kickAfterStart = callable<[appid: string, hz: number], boolean>("kick_after_start");
-
-// Once MangoHud is in a started game, the plugin does what moving the frame rate slider does: the
-// file with another frame rate for a moment, gamescope set to the refresh rate, then the right
-// frame rate. Grand Mountain Adventure (Unity) ran unlimited after every start until the slider was
-// moved; for other games this changes nothing.
-async function reloadWhenLoaded(appid: string): Promise<void> {
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  for (let i = 0; i < 60; i++) {
-    await wait(2000);
-    let l: Live;
-    try {
-      l = await getLive(appid);
-    } catch {
-      return;
-    }
-    if (!l.running) return;
-    if (l.loaded) {
-      await wait(3000); // the game has set up its window meanwhile
-      let hz = 0;
-      try {
-        const t = await steamTarget(appid);
-        if (t.auto && !t.external && t.limit > 0) hz = fittingRefresh(t.limit, screenRates((await getInfo()).refresh_rates));
-      } catch {
-        /* without gamescope */
-      }
-      if (await kickAfterStart(appid, hz).catch(() => false)) log(`Game ${appid}: after the start, frame rate set again (${hz || "no"} Hz)`);
-      return;
-    }
-  }
-}
 const pluginsRunning = callable<[], string[]>("plugins_running");
 const setGl = callable<[appid: string, name: string, on: boolean], Game>("set_gl");
 const graphics = callable<[appid: string], { running: boolean; opengl: boolean; vulkan: boolean; mangohud_command: boolean }>(
@@ -1505,7 +1474,6 @@ export default definePlugin(() => {
         const after = await ensureAttached(appid, name);
         if (!before.attached && after?.attached)
           toaster.toast({ title: "Decky Mango Limiter", body: `Set up for ${name}: limited from its next start.` });
-        else if (before.attached && after?.enabled) reloadWhenLoaded(appid);
       } catch {
         /* the game runs without the limiter */
       }

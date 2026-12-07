@@ -474,11 +474,10 @@ def launch_part(appid):
     return f"MANGOHUD=1 MANGOHUD_CONFIGFILE={conf_path(appid)}"
 
 
-def conf_text(name, limit, method, stamp=""):
+def conf_text(name, limit, method):
     return (
         f"# Decky Mango Limiter - {name}\n"
         "# Written by the plugin (changes here are overwritten). fps_limit=0: no limit.\n"
-        + (f"# reloaded {stamp}\n" if stamp else "") +
         "no_display\n"
         f"fps_limit={int(limit)}\n"
         f"fps_limit_method={method}\n"
@@ -679,7 +678,7 @@ def _xprop_root(atom):
 _gs_last = {"hz": 0, "at": 0.0}
 
 
-def enforce_gamescope(hz, force=False):
+def enforce_gamescope(hz):
     """Makes the screen run at hz. Seen on the Deck: Steam took the refresh rate (its menu, its
     state), but gamescope kept the screen at the rate of Steam's last frame limit. gamescope does
     not take the screen's refresh rate from Steam's settings but from the "app refresh cycle" Steam
@@ -687,15 +686,14 @@ def enforce_gamescope(hz, force=False):
     of it), and Steam did not hand it a new one. gamescope's own command for exactly that,
     debug_set_fps_limit, sets it directly (through gamescopectl, which comes with gamescope). Its
     frame cap then equals the refresh rate, above MangoHud's limit, so it never limits.
-    Only when the screen runs at another rate; at most every 5 s for the same rate. force: also when
-    it runs at that rate already (after a game's start, see Plugin.kick_after_start)."""
+    Only when the screen runs at another rate; at most every 5 s for the same rate."""
     if not hz:
         return []
     output = _xprop_root("GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK")
-    if output == hz and not force:
+    if output == hz:
         _gs_last["hz"] = hz
         return []
-    if _gs_last["hz"] == hz and time.time() - _gs_last["at"] < 5 and not force:
+    if _gs_last["hz"] == hz and time.time() - _gs_last["at"] < 5:
         return []
     _gs_last.update(hz=hz, at=time.time())
     try:
@@ -750,17 +748,56 @@ def started_with(pids, marker=b"decky-mango-limiter"):
     return False
 
 
-def graphics_apis(pids):
-    """(OpenGL in use, Vulkan in use) by the game's processes, from the libraries they mapped."""
-    gl = vk = False
+# Processes that belong to a game's start but do not draw it: Steam's and the runtime's, Proton's
+# and Wine's own programs. Seen with Grand Mountain Adventure (Proton, OpenGL): MangoHud was in
+# Wine's explorer.exe and xalia.exe (they load Vulkan on the side), not in the game, so counting
+# every process made the game look limited and kept the OpenGL check from running.
+_HELPER_NAMES = {"reaper", "wineserver", "python", "python3", "steam.exe", "explorer.exe", "services.exe",
+                 "winedevice.exe", "plugplay.exe", "svchost.exe", "rpcss.exe", "tabtip.exe", "xalia.exe",
+                 "conhost.exe", "start.exe", "rundll32.exe", "winemenubuilder", "wine", "wine64",
+                 "wine-preloader", "wine64-preloader", "sh", "bash", "gamemoderun", "mangohud", "env"}
+_HELPER_PREFIXES = ("srt-", "pv-", "steam-runtime", "pressure-vessel", "steamwebhelper", "gamescope")
+
+
+def _proc_info(pid):
+    """(name, command line, mapped files) of a process, or None."""
+    try:
+        with open(f"/proc/{pid}/comm", "r", errors="replace") as fh:
+            comm = fh.read().strip().lower()
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            cmd = fh.read().replace(b"\0", b" ").decode(errors="replace").lower()
+        with open(f"/proc/{pid}/maps", "r", errors="replace") as fh:
+            maps = fh.read()
+    except OSError:
+        return None
+    return comm, cmd, maps
+
+
+def _is_helper(comm, cmd):
+    return (comm in _HELPER_NAMES or comm.startswith(_HELPER_PREFIXES) or "\\windows\\system32\\" in cmd
+            or "xalia" in cmd)
+
+
+def game_drawers(pids):
+    """The game's own processes (without the helpers above): [(pid, command line, mapped files)]."""
+    out = []
     for pid in pids:
-        try:
-            with open(f"/proc/{pid}/maps", "r", errors="replace") as fh:
-                maps = fh.read()
-        except OSError:
-            continue
+        info = _proc_info(pid)
+        if info and not _is_helper(info[0], info[1]):
+            out.append((pid, info[1], info[2]))
+    return out
+
+
+def graphics_apis(pids):
+    """(OpenGL in use, Vulkan in use) by the game's own processes, from the libraries they mapped.
+    Under Proton every Wine process maps libGL, so there OpenGL means Wine's opengl32."""
+    gl = vk = False
+    for _pid, cmd, maps in game_drawers(pids):
         vk = vk or "libvulkan.so" in maps
-        gl = gl or any(lib in maps for lib in ("libGLX", "libGL.so", "libEGL.so", "libOpenGL.so"))
+        if ".exe" in cmd:
+            gl = gl or "opengl32" in maps
+        else:
+            gl = gl or any(lib in maps for lib in ("libGLX", "libGL.so", "libEGL.so", "libOpenGL.so"))
     return gl, vk
 
 
@@ -770,15 +807,8 @@ def mangohud_command():
 
 
 def mangohud_loaded(pids):
-    """Whether one of the game's processes has the MangoHud layer loaded."""
-    for pid in pids:
-        try:
-            with open(f"/proc/{pid}/maps", "r", errors="replace") as fh:
-                if "libMangoHud" in fh.read():
-                    return True
-        except OSError:
-            continue
-    return False
+    """Whether MangoHud is in one of the game's own processes (not only in a helper, see above)."""
+    return any("libMangoHud" in maps for _pid, _cmd, maps in game_drawers(pids))
 
 
 # ------------------------------------------------------------------------------------- plugin
@@ -862,30 +892,6 @@ class Plugin:
                                            "name": name}
         await self._run(self._save_and_write)
         return self.store.game_view(appid, name)
-
-    async def kick_after_start(self, appid: str, hz: int) -> bool:
-        """Once a started game runs with MangoHud: does what moving the frame rate slider does, which
-        made the limit work in Grand Mountain Adventure (Unity; it ran unlimited after every start,
-        also with the same file read again): the file with another frame rate for a moment, gamescope
-        set to the refresh rate, then the file with the right frame rate. For other games this
-        changes nothing (they are limited already)."""
-        appid = valid_appid(appid)
-        if appid not in self.store.data["attached"]:
-            return False
-        limit, _ = self.store.limit_for(appid)
-        if limit <= 0:
-            return False
-        name = self.store.data["attached"].get(appid) or appid
-        method = self.store.effective(appid)["method"]
-        path = conf_path(appid)
-        other = limit - 1 if limit > 20 else limit + 1
-        await self._run(write_in_place, path, conf_text(name, other, method, "start 1"))
-        await asyncio.sleep(1)
-        done = await self._run(enforce_gamescope, int(hz or 0), True) if hz else []
-        await self._run(write_in_place, path, conf_text(name, limit, method, "start 2"))
-        decky.logger.info(f"game {appid}: after the start, limit {other} -> {limit}"
-                          + (f", gamescope: {', '.join(done)}" if done else ""))
-        return True
 
     async def attached(self, appid: str, name: str, on: bool) -> dict:
         """The frontend added (on) or removed the limiter's launch option for this game."""
