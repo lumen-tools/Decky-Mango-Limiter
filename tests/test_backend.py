@@ -59,12 +59,12 @@ ino = os.stat(main.conf_path("570")).st_ino
 run(p.set_game("570", "Dota 2", True, 35, "early"))
 check(os.stat(main.conf_path("570")).st_ino == ino, "file written in place (same inode)")
 
-# MangoHud reads the file again once the game runs (some games ignore the limit read at their start)
-check(run(p.reload_config("570")) and "# reloaded " in conf("570") and "fps_limit=35\n" in conf("570")
-      and os.stat(main.conf_path("570")).st_ino == ino, "reload: same limit, one changed line, in place")
+# after a game's start: another frame rate for a moment, then the right one (what the slider does)
+check(run(p.kick_after_start("570", 0)) and "# reloaded start 2\n" in conf("570") and "fps_limit=35\n" in conf("570")
+      and os.stat(main.conf_path("570")).st_ino == ino, "after the start: right limit again, file in place")
 p.store.write_configs()
 check("# reloaded " not in conf("570"), "the next update writes the file without that line")
-check(not run(p.reload_config("99999")), "reload: only games with the launch option")
+check(not run(p.kick_after_start("99999", 0)), "only games with the launch option")
 
 # anti-cheat: game folder with BattlEye
 lib = os.path.join(home, ".local/share/Steam/steamapps")

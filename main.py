@@ -679,7 +679,7 @@ def _xprop_root(atom):
 _gs_last = {"hz": 0, "at": 0.0}
 
 
-def enforce_gamescope(hz):
+def enforce_gamescope(hz, force=False):
     """Makes the screen run at hz. Seen on the Deck: Steam took the refresh rate (its menu, its
     state), but gamescope kept the screen at the rate of Steam's last frame limit. gamescope does
     not take the screen's refresh rate from Steam's settings but from the "app refresh cycle" Steam
@@ -687,14 +687,15 @@ def enforce_gamescope(hz):
     of it), and Steam did not hand it a new one. gamescope's own command for exactly that,
     debug_set_fps_limit, sets it directly (through gamescopectl, which comes with gamescope). Its
     frame cap then equals the refresh rate, above MangoHud's limit, so it never limits.
-    Only when the screen runs at another rate; at most every 5 s for the same rate."""
+    Only when the screen runs at another rate; at most every 5 s for the same rate. force: also when
+    it runs at that rate already (after a game's start, see Plugin.kick_after_start)."""
     if not hz:
         return []
     output = _xprop_root("GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK")
-    if output == hz:
+    if output == hz and not force:
         _gs_last["hz"] = hz
         return []
-    if _gs_last["hz"] == hz and time.time() - _gs_last["at"] < 5:
+    if _gs_last["hz"] == hz and time.time() - _gs_last["at"] < 5 and not force:
         return []
     _gs_last.update(hz=hz, at=time.time())
     try:
@@ -862,20 +863,28 @@ class Plugin:
         await self._run(self._save_and_write)
         return self.store.game_view(appid, name)
 
-    async def reload_config(self, appid: str) -> bool:
-        """Makes MangoHud read the game's file again (its file watcher sees the change), once the game
-        runs with MangoHud. Some games (seen with Grand Mountain Adventure, Unity) ignore the limit
-        MangoHud reads at their start but take it when the file is read again while they run; for
-        all others this changes nothing. The next update writes the file without the line again."""
+    async def kick_after_start(self, appid: str, hz: int) -> bool:
+        """Once a started game runs with MangoHud: does what moving the frame rate slider does, which
+        made the limit work in Grand Mountain Adventure (Unity; it ran unlimited after every start,
+        also with the same file read again): the file with another frame rate for a moment, gamescope
+        set to the refresh rate, then the file with the right frame rate. For other games this
+        changes nothing (they are limited already)."""
         appid = valid_appid(appid)
         if appid not in self.store.data["attached"]:
             return False
         limit, _ = self.store.limit_for(appid)
+        if limit <= 0:
+            return False
         name = self.store.data["attached"].get(appid) or appid
-        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        await self._run(write_in_place, conf_path(appid),
-                        conf_text(name, limit, self.store.effective(appid)["method"], stamp))
-        decky.logger.info(f"game {appid}: MangoHud reads its file again (limit {limit})")
+        method = self.store.effective(appid)["method"]
+        path = conf_path(appid)
+        other = limit - 1 if limit > 20 else limit + 1
+        await self._run(write_in_place, path, conf_text(name, other, method, "start 1"))
+        await asyncio.sleep(1)
+        done = await self._run(enforce_gamescope, int(hz or 0), True) if hz else []
+        await self._run(write_in_place, path, conf_text(name, limit, method, "start 2"))
+        decky.logger.info(f"game {appid}: after the start, limit {other} -> {limit}"
+                          + (f", gamescope: {', '.join(done)}" if done else ""))
         return True
 
     async def attached(self, appid: str, name: str, on: bool) -> dict:
