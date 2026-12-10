@@ -203,6 +203,10 @@ function isShortcut(appid: string): boolean {
   }
 }
 
+// Steam's launch options of a game. A non-Steam game (shortcut) keeps its whole start command there
+// (e.g. RetroDECK: run net.retrodeck.retrodeck "<rom>"), so they are read with care: only an answer
+// from Steam that really holds them counts. An answer without them is not taken for empty launch
+// options (written back, that would overwrite the start command); the next answer is waited for.
 function readLaunchOptions(appid: string, shortcut: boolean): Promise<string> {
   return new Promise((resolve, reject) => {
     let done = false;
@@ -217,15 +221,46 @@ function readLaunchOptions(appid: string, shortcut: boolean): Promise<string> {
     };
     reg = SteamClient.Apps.RegisterForAppDetails(Number(appid), (details) => {
       const opts = shortcut ? details?.strShortcutLaunchOptions : details?.strLaunchOptions;
-      finish(opts ?? "");
+      if (typeof opts === "string") finish(opts);
+      else if (!shortcut && details) finish(""); // a Steam game without launch options
     });
     setTimeout(() => finish(null, "Timed out reading launch options"), 4000);
   });
 }
 
-function writeLaunchOptions(appid: string, shortcut: boolean, value: string) {
-  if (shortcut) SteamClient.Apps.SetShortcutLaunchOptions(Number(appid), value);
-  else SteamClient.Apps.SetAppLaunchOptions(Number(appid), value);
+// Changes a game's launch options from `before` to `next`, only when it is safe, and logs every
+// change (before and after). `rest` strips the plugin's own part: everything else (a shortcut's
+// start command, the user's own options) must stay exactly as it was. Steam's launch options are
+// read once more right before writing and must still be `before`. False: nothing was written.
+async function writeLaunchOptions(
+  appid: string,
+  shortcut: boolean,
+  before: string,
+  next: string,
+  rest: (opts: string) => string,
+): Promise<boolean> {
+  if (next === before) return true;
+  const kind = shortcut ? "non-Steam game" : "game";
+  const others = (opts: string) => rest(opts).replace(/%command%/g, " ").replace(/\s+/g, " ").trim();
+  if (others(next) !== others(before)) {
+    log(`Launch options of ${kind} ${appid} NOT changed: the change would touch more than the plugin's part ("${before}" -> "${next}")`);
+    return false;
+  }
+  let again: string;
+  try {
+    again = await readLaunchOptions(appid, shortcut);
+  } catch (e) {
+    log(`Launch options of ${kind} ${appid} NOT changed: Steam did not return them again (${e})`);
+    return false;
+  }
+  if (again !== before) {
+    log(`Launch options of ${kind} ${appid} NOT changed: Steam returned different ones on a second read ("${before}", then "${again}")`);
+    return false;
+  }
+  if (shortcut) SteamClient.Apps.SetShortcutLaunchOptions(Number(appid), next);
+  else SteamClient.Apps.SetAppLaunchOptions(Number(appid), next);
+  log(`Launch options of ${kind} ${appid}: "${before}" -> "${next}"`);
+  return true;
 }
 
 // "MANGOHUD=1 MANGOHUD_CONFIGFILE=<…/decky-mango-limiter/…conf>" in front of %command%
@@ -261,7 +296,7 @@ async function applyLaunchOptions(appid: string, name: string, part: string, on:
   const shortcut = isShortcut(appid);
   const before = await readLaunchOptions(appid, shortcut);
   const next = on ? addPart(before, part, gl) : stripPart(before);
-  if (next !== before) writeLaunchOptions(appid, shortcut, next);
+  if (!(await writeLaunchOptions(appid, shortcut, before, next, stripPart))) return false;
   await new Promise((r) => setTimeout(r, 400));
   const after = await readLaunchOptions(appid, shortcut);
   const ok = after.includes("decky-mango-limiter") === on;
@@ -335,7 +370,7 @@ async function removeWrapper(appid: string, plugin: string) {
   const before = await readLaunchOptions(appid, shortcut);
   let next = before.replace(w.re, "").replace(/\s{2,}/g, " ").trim();
   if (next === "%command%") next = "";
-  if (next !== before) writeLaunchOptions(appid, shortcut, next);
+  await writeLaunchOptions(appid, shortcut, before, next, (o) => o.replace(w.re, " "));
 }
 
 // ---------------------------------------------------------------------------------------------
