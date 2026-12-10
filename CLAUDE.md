@@ -48,3 +48,11 @@ Decky-Plugin für das Steam Deck: begrenzt Spiele mit MangoHuds eigenem Limiter 
 ## Ausschalten im Spiel (1.1.2)
 
 - „Limit frame rate“ aus im laufenden Spiel: Limit sofort 0 **und Startoption sofort raus** (wie LS Deck/Smooth Frames; vorher blieb sie stehen, der Besitzer hielt das für einen Überrest). MangoHud bleibt bis zum Spielende im Spiel, daher wirkt „wieder an“ in derselben Sitzung sofort (A/B-Vergleich, kein zweiter Schalter nötig – Entscheidung des Besitzers). Die `.conf` eines laufenden Spiels wird dabei nicht gelöscht, sondern auf `fps_limit=0` gesetzt (gelöscht behielte MangoHud das letzte Limit); `remove_stale_confs` löscht sie, wenn das Spiel beendet ist.
+
+## Nur das Spielprofil, nie global (1.1.3, Entscheidung des Besitzers)
+
+- Problem: Das Plugin verstellte oft Steams **globales** Profil und stellte es nicht zurück. Ursache (Steam-Quelle `SystemPerfStore`, ricewind012/steam-ui-unobfuscated `66186.js`): Steams Setter schreiben in `CreateSettingsUpdateRequest()` = das **gerade aktive** Profil (`active_profile_game_id`). Das Spielprofil lädt erst einige Sekunden nach dem Start; vorher ist das globale aktiv, dorthin ging alles. Das Zurücksetzen (alte Werte merken) las sie zu spät und verwechselte global/per-game.
+- Jetzt: Das Plugin schaltet das Spielprofil selbst ein (`SetGameSpecificProfileEnabled(true)`, Steams Menüschalter; Rückfall: Nachricht mit `set_is_game_perf_profile_enabled`, höchstens alle 5 s) und schreibt **nichts** (weder Perf-Setter noch Schnellmenü-Einstellungen noch gamescope), bis Steam `active_profile_game_id` = laufendes Spiel meldet und auch der Store dieses Profil kennt. Steam wechselt die Schnellmenü-Einstellungen mit dem Profil (Besitzer bestätigt). Beim Spielende nichts zurückzusetzen; `restoreSteam` setzt nur die Sitzung zurück.
+- Spielprofil nur, wenn das Plugin in dem Spiel wirklich etwas ändert (nicht in jedem Spiel: Steam kopiert dabei die globalen Werte, spätere globale Änderungen gälten dort nicht mehr).
+- Läuft ein Spiel, dessen Profil das Plugin geändert hat (localStorage `mango-limiter-steam-touched`), ohne Limit: im Spielprofil Steams Limit an, Wert und Hz = `hzMax` (Gerät, z. B. 120), „Disable Frame Limit“ aus; bei VRR keine Hz; bei externem Display nichts.
+- Gleiche Änderung in LS Deck und Smooth Frames (`src/steam.tsx`).

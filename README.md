@@ -47,8 +47,12 @@ join is shown as such.
 Steam's own frame limit counts against this one. With **Set Steam's refresh rate** on (the default),
 the plugin does it for you while a game is limited: it turns on **Disable Frame Limit** in Steam's
 Performance menu and sets the highest refresh rate your frame rate fits (e.g. 60 Hz for 30 FPS, 40 Hz
-for 40 FPS), in the profile Steam uses for the game. It keeps them while the game is limited (turned on
-or changed in Steam, they are set again) and puts Steam's settings back when the game ends. External displays are left alone; there, and with the switch off, the plugin names the rates
+for 40 FPS). It does this only in the game's own Steam profile: it turns on **Use per-game profile**
+for the game and waits until Steam has loaded that profile (a few seconds after the start), so Steam's
+global profile is never changed. It keeps them while the game is limited (turned on or changed in
+Steam, they are set again). When the game ends, Steam goes back to its global profile by itself; when
+the game runs without the limit, Steam's own frame limit is turned back on in its profile, at the
+screen's highest rate. External displays are left alone; there, and with the switch off, the plugin names the rates
 that fit. The frame rate slider only offers frame rates that fit the screen's refresh rates, like
 Steam's (on the LCD Deck no 31-39 FPS). With VRR on in Steam (external displays that support it) any
 frame rate is allowed and only Steam's frame limit is turned off. Turn off the game's own limit as well.
