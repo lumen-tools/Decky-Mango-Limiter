@@ -17,6 +17,7 @@ import { callable, definePlugin, toaster } from "@decky/api";
 import { useEffect, useRef, useState } from "react";
 import { MdSpeed } from "react-icons/md";
 import { GamesPage, ListedGame, OpenGamesButton } from "./games";
+import { MangoFlatpakSection } from "./flatpak";
 
 // ---------------------------------------------------------------------------------------------
 // backend
@@ -1258,7 +1259,7 @@ function GamesView({ onBack }: { onBack: () => void }) {
       enabledGames={limitedGames}
       setGame={setGameFromList}
       allButtons
-      note="Turn the limit on for a game before you start it: it is then limited from the first start, without a restart. A game turned on for the first time starts at the screen's highest refresh rate with Early, so nothing changes until you lower the frame rate in the running game. Off here: no limit and no launch option. OpenGL games still need one restart. You can still turn the limit on in a running game, then restart the game once."
+      note="Turned on before it starts, a game is limited from its first start (OpenGL games: one restart)."
     />
   );
 }
@@ -1481,6 +1482,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
           </PanelSectionRow>
         </PanelSection>
         <OpenGamesButton onOpen={openGames} description="Limit a game before it starts: no restart needed." />
+        <MangoFlatpakSection plugin="Decky Mango Limiter" />
         <AntiCheatReset />
         <RemoveEverywhere />
       </>
@@ -1589,6 +1591,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
         )}
       </PanelSection>
       <OpenGamesButton onOpen={openGames} description="Limit a game before it starts: no restart needed." />
+      <MangoFlatpakSection plugin="Decky Mango Limiter" />
       <AntiCheatReset />
       <RemoveEverywhere />
     </>

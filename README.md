@@ -64,6 +64,24 @@ they do in which game (`~/.local/share/lumen-tools/deck`). Where Smooth Frames o
 frames, they limit the real frames themselves and the Mango Limiter steps back (`fps_limit=0`) in that
 game; where the Mango Limiter limits, Steadyframe steps back.
 
+## Flatpak apps (e.g. RetroDECK)
+
+Games that run inside a Flatpak app (RetroDECK, Heroic, …) only get MangoHud from Flathub's MangoHud extension, one
+version per Flatpak runtime (24.08, 25.08, …), and Flatpak does not install it with the apps. **MangoHud for Flatpak
+apps** (on by default, in the panel) takes care of it: when the plugin starts, it installs or updates MangoHud for every
+runtime version your Flatpak apps use and removes versions nothing uses any more. Nothing else is touched. Turned on in
+the panel, it checks at once and says what it did. The same switch is in Decky Mango Limiter, LS Deck and Decky Smooth
+Frames; one check is enough for all of them.
+
+By hand, in the desktop mode's terminal:
+
+```
+need=$(flatpak list --runtime --columns=application,branch | awk '$1=="org.freedesktop.Platform.GL.default"{sub(/-?extra$/,"",$2); print $2}' | sort -u)
+have=$(flatpak list --runtime --columns=application,branch | awk '$1=="org.freedesktop.Platform.VulkanLayer.MangoHud"{print $2}' | sort -u)
+for v in $need; do flatpak remote-info flathub org.freedesktop.Platform.VulkanLayer.MangoHud//$v >/dev/null 2>&1 && flatpak install -y --or-update flathub org.freedesktop.Platform.VulkanLayer.MangoHud//$v; done
+for v in $have; do echo "$need" | grep -qx "$v" || flatpak uninstall -y org.freedesktop.Platform.VulkanLayer.MangoHud//$v; done
+```
+
 ## Anti-cheat
 
 Games with anti-cheat files in their folder (EasyAntiCheat, BattlEye, …) are left untouched: MangoHud
