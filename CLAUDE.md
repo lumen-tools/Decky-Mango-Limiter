@@ -56,3 +56,9 @@ Decky-Plugin für das Steam Deck: begrenzt Spiele mit MangoHuds eigenem Limiter 
 - Spielprofil nur, wenn das Plugin in dem Spiel wirklich etwas ändert (nicht in jedem Spiel: Steam kopiert dabei die globalen Werte, spätere globale Änderungen gälten dort nicht mehr).
 - Läuft ein Spiel, dessen Profil das Plugin geändert hat (localStorage `mango-limiter-steam-touched`), ohne Limit: im Spielprofil Steams Limit an, Wert und Hz = `hzMax` (Gerät, z. B. 120), „Disable Frame Limit“ aus; bei VRR keine Hz; bei externem Display nichts.
 - Gleiche Änderung in LS Deck und Smooth Frames (`src/steam.tsx`).
+
+## Steam-fremde Spiele (1.1.4, Wunsch des Besitzers: RetroDECK-Spiele)
+
+- Liste: Verknüpfungen nicht nur aus `SteamClient.Apps.GetAllShortcuts` (höchstens 3 s), sondern auch aus Steams Bibliothek (`collectionStore.deckDesktopApps`/`allAppsCollection`, `appStore.allApps`, `app_type` 1073741824). `games.tsx` gleich in LS Deck 1.4.5 und Smooth Frames 1.5.5.
+- Laufendes Spiel: Steam startet Verknüpfungen mit `SteamGameId` = 64-Bit-ID `(appid << 32) | 0x02000000`; `game_processes` sucht auch danach (vorher wurde ein laufendes Steam-fremdes Spiel nie gefunden).
+- Offen: RetroDECK läuft als Flatpak; Vulkan-Ebenen des Systems (MangoHud, MAKO) erreichen Flatpaks nicht ohne deren Flatpak-Erweiterung.

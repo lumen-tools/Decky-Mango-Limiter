@@ -719,8 +719,10 @@ def running():
 # ------------------------------------------------------------------------------------- live state
 
 def game_processes(appid):
-    """Process ids of the game (Steam starts it with SteamAppId / SteamGameId set)."""
-    keys = (f"SteamAppId={appid}".encode(), f"SteamGameId={appid}".encode())
+    """Process ids of the game (Steam starts it with SteamAppId / SteamGameId set). A non-Steam game
+    (shortcut) gets SteamGameId = its 64-bit game id: (app id << 32) | 0x02000000."""
+    keys = (f"SteamAppId={appid}".encode(), f"SteamGameId={appid}".encode(),
+            f"SteamGameId={(int(appid) << 32) | 0x02000000}".encode())
     pids = []
     for d in os.listdir("/proc"):
         if not d.isdigit():
