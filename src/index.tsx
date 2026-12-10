@@ -1482,7 +1482,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
           </PanelSectionRow>
         </PanelSection>
         <OpenGamesButton onOpen={openGames} description="Limit a game before it starts: no restart needed." />
-        <MangoFlatpakSection plugin="Decky Mango Limiter" />
+        <MangoFlatpakSection />
         <AntiCheatReset />
         <RemoveEverywhere />
       </>
@@ -1591,7 +1591,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
         )}
       </PanelSection>
       <OpenGamesButton onOpen={openGames} description="Limit a game before it starts: no restart needed." />
-      <MangoFlatpakSection plugin="Decky Mango Limiter" />
+      <MangoFlatpakSection />
       <AntiCheatReset />
       <RemoveEverywhere />
     </>

@@ -69,7 +69,7 @@ def installed():
 # like the owner's Deck: graphics 25.08 and 25.08-extra, MangoHud 25.08 installed
 setup(runtimes=[["org.freedesktop.Platform.GL.default", "25.08"], ["org.freedesktop.Platform.GL.default", "25.08-extra"],
                 [M, "25.08"]], remote=["24.08", "25.08", "26.08"], commits={"25.08": "c1"})
-r = main.flatpak_mangohud_set(True)
+r = main.flatpak_mangohud_check(force=True)
 check(r["state"] == "ok" and "All versions fit" in r["text"] and installed() == ["25.08"], f"all fit: {r['text']}")
 
 # RetroDECK moved to 26.08: 26.08 installed, 25.08 no longer used and removed, an update reported
@@ -96,13 +96,19 @@ check(r["state"] == "offline" and installed() == [], f"offline: {r['text']}")
 setup(runtimes=[], remote=["25.08"])
 r = main.flatpak_mangohud_check(force=True)
 check("nothing had to be done" in r["text"], f"no Flatpaks: {r['text']}")
-r = main.flatpak_mangohud_set(False)
-check(r["on"] is False and r["text"].startswith("Off:"), f"off: {r['text']}")
+# automatic: skipped when checked recently (by any plugin), runs again later
 setup(runtimes=[["org.freedesktop.Platform.GL.default", "25.08"]], remote=["25.08"])
 main.flatpak_mangohud_check()
-check(installed() == [], "off: the automatic check does nothing")
-main.flatpak_mangohud_set(True)
-check(installed() == ["25.08"], "on again: checks at once")
+check(installed() == [], "automatic: not repeated right after a check")
+d = main.flatpak_mangohud_load(); d["time"] = 0; main._flatpak_mangohud_save(d)
+main.flatpak_mangohud_check()
+check(installed() == ["25.08"], "automatic: runs when the last check is older")
+
+# "Check now" (the button) always runs
+import asyncio
+setup(runtimes=[["org.freedesktop.Platform.GL.default", "26.08"], [M, "25.08"]], remote=["25.08", "26.08"])
+r = asyncio.run(main.Plugin().check_mangohud_flatpak())
+check(installed() == ["26.08"] and "Installed MangoHud 26.08" in r["text"] and r["time"] > 0, f"check now: {r['text']}")
 
 print("ALL OK" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
