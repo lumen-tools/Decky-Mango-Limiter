@@ -33,6 +33,12 @@ def save(): json.dump(st, open(S, "w"))
 if a[0] == "list":
     for app, br in st["runtimes"]:
         print(app + "\\t" + br)
+elif a[0] == "remote-ls":
+    if st.get("offline"):
+        print("error: Unable to load summary from remote flathub: Could not resolve hostname", file=sys.stderr); sys.exit(1)
+    print("org.freedesktop.Platform\\t25.08")
+    for br in st["remote"]:
+        print(M + "\\t" + br)
 elif a[0] == "remote-info":
     if st.get("offline"):
         print("error: Unable to load summary from remote flathub: Could not resolve hostname", file=sys.stderr); sys.exit(1)
@@ -92,10 +98,18 @@ setup(runtimes=[["org.freedesktop.Platform.GL.default", "25.08"]], remote=["25.0
 r = main.flatpak_mangohud_check(force=True)
 check(r["state"] == "offline" and installed() == [], f"offline: {r['text']}")
 
-# no Flatpak apps; switched off; automatic check skipped while off or recent
-setup(runtimes=[], remote=["25.08"])
+# no Flatpak app needs it: the newest version on Flathub is installed, the others removed
+setup(runtimes=[[M, "24.08"]], remote=["24.08", "25.08", "26.08"])
 r = main.flatpak_mangohud_check(force=True)
-check("nothing had to be done" in r["text"], f"no Flatpaks: {r['text']}")
+check(installed() == ["26.08"] and "newest version is kept ready" in r["text"] and "Removed MangoHud 24.08" in r["text"],
+      f"no Flatpak apps: {r['text']}")
+setup(runtimes=[[M, "26.08"]], remote=["25.08", "26.08"], commits={"26.08": "c1"})
+r = main.flatpak_mangohud_check(force=True)
+check(installed() == ["26.08"] and "All versions fit" in r["text"], f"no Flatpak apps, newest there: {r['text']}")
+setup(runtimes=[[M, "24.08"]], remote=["26.08"], offline=True)
+r = main.flatpak_mangohud_check(force=True)
+check(installed() == ["24.08"] and r["state"] == "offline", f"no Flatpak apps, offline: nothing removed: {r['text']}")
+
 # automatic: skipped when checked recently (by any plugin), runs again later
 setup(runtimes=[["org.freedesktop.Platform.GL.default", "25.08"]], remote=["25.08"])
 main.flatpak_mangohud_check()
