@@ -29,6 +29,8 @@ interface Info {
   model: "lcd" | "oled" | null;
   refresh_rates: number[];
   default_fps: number;
+  // the display that shows the game, checked now (rates: an external display's is the one it runs at)
+  display?: { external: boolean; rates: number[]; max_hz: number; builtin_rates: number[] };
   layer: string | null; // the MangoHud layer's manifest, null if MangoHud is not installed
 }
 
@@ -163,26 +165,6 @@ const log = (message: string) => {
 const gamescopeState = callable<[], { refresh: number | null; fps_limit: number | null; output: number | null }>("gamescope_state");
 const enforceGamescope = callable<[hz: number], string[]>("enforce_gamescope");
 const steamTarget = callable<[appid: string], { limit: number; auto: boolean; external: boolean }>("steam_target");
-const setScreenRates = callable<[lo: number, hi: number], boolean>("set_screen_rates");
-
-// The built-in screen's refresh range as Steam reports it goes to the backend: it keeps it for the
-// defaults and knows it at the next start right away. Any SteamOS handheld, not only the Deck.
-// Sent again only when it changes.
-let screenReported = "";
-function reportScreen(s: { hzMin: number; hzMax: number } | null | undefined) {
-  if (!s || !(s.hzMin > 0) || s.hzMax < s.hzMin) return;
-  const key = `${s.hzMin}-${s.hzMax}`;
-  if (key === screenReported) return;
-  screenReported = key;
-  setScreenRates(s.hzMin, s.hzMax)
-    .then((taken) => {
-      if (!taken) screenReported = ""; // e.g. an external display: try again with a later report
-      else log(`Built-in screen: ${key} Hz`);
-    })
-    .catch(() => {
-      screenReported = "";
-    });
-}
 const setAntiCheatAllowed = callable<[appid: string, allow: boolean], boolean>("set_anti_cheat_allowed");
 const antiCheatAllowedCount = callable<[], number>("anti_cheat_allowed_count");
 const resetAntiCheat = callable<[], number>("reset_anti_cheat");
@@ -1003,7 +985,6 @@ function startSteamSync(rates: number[]) {
   }
   fallbackRates = rates;
   perfStore(); // let Steam create its store now, so it follows Steam's reports from the start
-  reportScreen(stateFromStore());
   const api = perfApi();
   try {
     perfReg =
@@ -1027,7 +1008,6 @@ function startSteamSync(rates: number[]) {
               log(`Steam reports: ${line}`);
             }
             perfState = s;
-            reportScreen(s);
             notifyPerf();
             syncSteam().catch(() => {});
           }
@@ -1057,9 +1037,10 @@ function stopSteamSync() {
 }
 
 // The refresh rates of the built-in screen as Steam reports them (any SteamOS device, e.g. a
-// 120 Hz handheld), else `fallback`: what Steam reported last time, or the Deck's own range ([] on
-// another device before Steam has ever reported: then nothing is guessed).
-function screenRates(fallback: number[]): number[] {
+// 120 Hz handheld), else `fallback`: the backend's, read from the display itself. On an external
+// display (dock, TV, Steam Machine) always the backend's: the refresh rate it runs at now.
+function screenRates(fallback: number[], external = false): number[] {
+  if (external && fallback.length > 0) return fallback;
   const s = perfState ?? stateFromStore();
   const lo = s?.hzMin || 0;
   const hi = s?.hzMax || 0;
@@ -1139,7 +1120,7 @@ function SteamPart({ fps, rates, auto, external, note, problem, vrr }: { fps: nu
       </>
     );
   if (rates.length === 0)
-    return <Note>Waiting for Steam to report the screen's refresh rates.</Note>;
+    return <Note>The screen's refresh rates could not be read yet.</Note>;
   if (hz === 0)
     return (
       <Warning tone="yellow" title={`${fps} FPS fit none of the refresh rates`}>
@@ -1251,7 +1232,7 @@ async function limitedGames(): Promise<string[]> {
 // report or the Deck's; the backend's default while none is known).
 async function highestFps(): Promise<number> {
   const info = await getInfo();
-  const rates = screenRates(info.refresh_rates);
+  const rates = screenRates(info.refresh_rates, !!info.display?.external);
   return rates.length > 0 ? rates[rates.length - 1] : info.default_fps;
 }
 
@@ -1364,7 +1345,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
       </PanelSection>
     );
 
-  const rates = screenRates(info.refresh_rates);
+  const rates = screenRates(info.refresh_rates, !!info.display?.external);
   // the slider's top: the screen's highest refresh rate (the backend's default while none is known)
   const maxFps = rates.length > 0 ? rates[rates.length - 1] : info.default_fps;
   // Like Steam's own slider: only frame rates that fit a refresh rate of the built-in screen (without
@@ -1634,7 +1615,7 @@ function Content() {
 
 export default definePlugin(() => {
   getInfo()
-    .then((i) => startSteamSync(i.refresh_rates))
+    .then((i) => startSteamSync(i.display?.builtin_rates ?? []))
     .catch(() => startSteamSync([]));
   // A game that starts with the limit on gets the launch option (it applies from its next start).
   const reg = (window as any).SteamClient?.GameSessions?.RegisterForAppLifetimeNotifications?.(

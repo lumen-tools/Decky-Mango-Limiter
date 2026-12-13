@@ -1,6 +1,6 @@
 # Decky Mango Limiter – Hinweise für KI-Assistenten
 
-Decky-Plugin für das Steam Deck: begrenzt Spiele mit MangoHuds eigenem Limiter (`fps_limit`, `fps_limit_method=early|late`). Der Besitzer (lumen-tools) programmiert nicht selbst. Erkläre Entscheidungen verständlich und auf Deutsch.
+Decky-Plugin für SteamOS-Geräte (Steam Deck, Legion Go S, Steam Machine …): begrenzt Spiele mit MangoHuds eigenem Limiter (`fps_limit`, `fps_limit_method=early|late`). Der Besitzer (lumen-tools) programmiert nicht selbst. Erkläre Entscheidungen verständlich und auf Deutsch.
 
 ## Pflichtregeln
 
@@ -23,7 +23,7 @@ Decky-Plugin für das Steam Deck: begrenzt Spiele mit MangoHuds eigenem Limiter 
 
 - 1.0.4: Schieberegler und Hz-Liste kommen aus Steams gemeldetem Bereich des eingebauten Bildschirms (`screenRates`, `hzMin`/`hzMax`), nicht mehr fest vom Deck: auch andere SteamOS-Handhelds (z. B. 120 Hz). Ohne Steams Bericht die Deck-Werte. Derselbe Steam-Code steckt 1:1 in Smooth Frames und LS Deck (`src/steam.tsx`, Ziel-Hz nach den Bildern auf dem Bildschirm).
 
-- 1.2.0 (Legion Go S geplant, Besitzer wechselt): Steams Bereich (`hzMin`/`hzMax`) geht per `set_screen_rates` ans Backend und wird in `settings.json` (`screen`) gespeichert, nur ohne externes Display. Damit stimmen Hz-Liste und Startwert (`default_fps` = höchste Hz) auf jedem Gerät schon vor Steams erstem Bericht. Auf fremden Geräten ohne gespeicherten Bereich wird nichts geraten (`refresh_rates` leer, Panel: „Waiting for Steam …“, Schieberegler bis 60); Deck-Werte nur noch auf dem Deck. Gleich in LS Deck 1.6.0 (Target = höchste Hz, Limit = Hz ÷ Multiplikator) und Smooth Frames 1.6.0 (Limit = Hz ÷ 2; „Auto“ = Performance auf jeder integrierten GPU, erkannt über AMD-APU-Kennungen oder einzelne AMD/Intel-GPU am eDP). Bei VRR unverändert: keine Hz.
+- 1.2.0 (Legion Go S, Steam Machine; Entscheidung des Besitzers: nichts lernen, immer prüfen): Gemeinsamer Python-Block „lumen-tools display“ (gleich in LS Deck 1.6.0, Smooth Frames 1.6.0). `display_info()` prüft bei Bedarf (höchstens alle 2 s) den Bildschirm, der das Spiel zeigt: eingebaut (eDP) → Hz-Bereich aus seiner EDID (`/sys/class/drm/*/edid`, Detailed Timings + Range Limits; Deck: feste 40–60/45–90); extern (Dock, TV, Steam Machine) → aktuelle Hz von gamescope (`GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK`, also der vom Nutzer gewählte Modus), sonst EDID-Maximum. Startwert neuer Spiele = `max_hz` (sonst 60). Frontend: Steams Live-Bereich gewinnt am eingebauten Bildschirm, extern immer der Wert des Backends (`screenRates(fallback, external)`). Nichts wird in `settings.json` gespeichert (der Zwischenstand mit `set_screen_rates`/`screen` wurde vor der Veröffentlichung verworfen). LS Deck: Target = höchste Hz, Limit = Hz ÷ Multiplikator; Smooth Frames: Limit = Hz ÷ 2, „Auto“ = Performance auf jeder integrierten GPU (AMD-APU-Kennungen oder einzelne AMD/Intel-GPU am eDP). Bei VRR unverändert: keine Hz. Externe Bildschirme: Hz nie verändern (unverändert). Texte nennen alle SteamOS-Geräte statt nur das Steam Deck.
 
 ## OpenGL-Spiele (1.0.3, bestätigt)
 

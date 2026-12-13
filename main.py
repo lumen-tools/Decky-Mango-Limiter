@@ -21,6 +21,7 @@ the real frames themselves). Settings: DECKY_PLUGIN_SETTINGS_DIR/settings.json.
 """
 
 import asyncio
+import copy
 import json
 import os
 import re
@@ -576,39 +577,134 @@ def _deck_model():
     return {"Jupiter": "lcd", "Galileo": "oled"}.get(product)
 
 
-# The built-in screen's refresh range as Steam reports it (the frontend passes it on through
-# set_screen_rates), kept in settings.json so it is known at the next start before Steam reports.
-# This makes the defaults fit any SteamOS handheld, not only the Deck (e.g. a 120 Hz screen).
-# 0/0: not known yet.
-SCREEN = {"min": 0, "max": 0}
+DECK_MODEL = _deck_model()
+# The Steam Deck's own refresh range (LCD 40-60 Hz, OLED 45-90 Hz).
+DECK_RATES = {"lcd": (40, 60), "oled": (45, 90)}.get(DECK_MODEL or "")
+
+# ---------------------------------------------------------------------------------------------
+# lumen-tools display (same block in LS Deck, Smooth Frames and Mango Limiter)
+# The display that shows the game is checked whenever it matters (nothing is learned or stored),
+# on any SteamOS device: a handheld's built-in screen, a dock, a TV or a Steam Machine.
+#   built-in screen: the refresh rates from its EDID (the Deck: its known range)
+#   external display: the refresh rate gamescope runs it at now (the mode the user chose; the
+#                     plugins never change an external display's refresh rate), else its EDID
+# Steam's own report of the built-in screen's range still wins in the frontend once it is there.
+# ---------------------------------------------------------------------------------------------
+
+DRM_DIR = "/sys/class/drm"
 
 
-def clean_screen(raw) -> dict:
-    """A valid refresh range from settings.json or the frontend, else 0/0."""
+def _edid_rates(edid: bytes):
+    """(lowest, highest) refresh rate in an EDID, or None. Highest: the fastest detailed timing or
+    the range limits' top (VRR); lowest: the range limits' bottom, else the highest."""
+    if len(edid) < 128 or edid[:8] != b"\x00\xff\xff\xff\xff\xff\xff\x00":
+        return None
+    rates, lo, hi = [], 0, 0
+
+    def descriptor(d):
+        nonlocal lo, hi
+        clock = (d[0] | d[1] << 8) * 10000
+        if clock:
+            h = (d[2] | (d[4] & 0xF0) << 4) + (d[3] | (d[4] & 0x0F) << 8)
+            v = (d[5] | (d[7] & 0xF0) << 4) + (d[6] | (d[7] & 0x0F) << 8)
+            if h and v and not d[17] & 0x80:  # interlaced modes left out
+                rates.append(round(clock / (h * v)))
+        elif d[3] == 0xFD:  # display range limits
+            lo = d[5] + (255 if d[4] & 0x03 == 0x03 else 0)
+            hi = d[6] + (255 if d[4] & 0x02 else 0)
+
+    for off in (54, 72, 90, 108):
+        descriptor(edid[off:off + 18])
+    for i in range(1, min(edid[126], len(edid) // 128 - 1) + 1):
+        block = edid[128 * i:128 * (i + 1)]
+        if block[0] == 0x02 and block[2] >= 4:  # CTA extension: its detailed timings
+            for off in range(block[2], 110, 18):
+                if not (block[off] or block[off + 1]):
+                    break
+                descriptor(block[off:off + 18])
+    top = max(rates + [hi]) if rates or hi else 0
+    if not 10 <= top <= 1000:
+        return None
+    bottom = lo if 10 <= lo <= top else top
+    return bottom, top
+
+
+def _connectors():
+    """(name, external) of every connected display, e.g. ("card1-eDP-1", False)."""
+    out = []
     try:
-        lo, hi = int(raw.get("min") or 0), int(raw.get("max") or 0)
-    except (AttributeError, TypeError, ValueError):
-        return {"min": 0, "max": 0}
-    return {"min": lo, "max": hi} if 10 <= lo <= hi <= 500 else {"min": 0, "max": 0}
+        names = sorted(os.listdir(DRM_DIR))
+    except OSError:
+        return out
+    for name in names:
+        if "-" not in name or "Writeback" in name:
+            continue
+        try:
+            with open(os.path.join(DRM_DIR, name, "status"), encoding="utf-8") as fh:
+                if fh.read().strip() != "connected":
+                    continue
+        except OSError:
+            continue
+        out.append((name, "eDP" not in name and "LVDS" not in name and "DSI" not in name))
+    return out
 
 
-def refresh_rates(model):
-    """The refresh rates of the built-in screen: what Steam reported, else the Deck's own (LCD
-    40-60 Hz, OLED 45-90 Hz), else [] (another device before Steam has reported: nothing is guessed)."""
-    if SCREEN["max"] >= SCREEN["min"] > 0:
-        lo, hi = SCREEN["min"], SCREEN["max"]
-    elif model in ("lcd", "oled"):
-        lo, hi = (45, 90) if model == "oled" else (40, 60)
-    else:
-        return []
-    return list(range(lo, hi + 1))
+def _connector_rates(name):
+    try:
+        with open(os.path.join(DRM_DIR, name, "edid"), "rb") as fh:
+            return _edid_rates(fh.read())
+    except OSError:
+        return None
 
 
-def default_fps(model):
-    """A game that is turned on for the first time starts at the screen's highest refresh rate, like
-    Steam's own frame limit: nothing changes until the user lowers it (60 while it is not known)."""
-    rates = refresh_rates(model)
-    return rates[-1] if rates else 60
+def builtin_rates() -> list:
+    """The built-in screen's refresh rates ([] without one, e.g. a Steam Machine, or unreadable)."""
+    if DECK_RATES:
+        lo, hi = DECK_RATES
+        return list(range(lo, hi + 1))
+    for name, external in _connectors():
+        if not external:
+            r = _connector_rates(name)
+            if r:
+                return list(range(r[0], r[1] + 1))
+    return []
+
+
+_display_cache = {"at": 0.0, "info": None}
+
+
+def display_info() -> dict:
+    """The display that shows the game, checked now (at most every 2 s: it is asked often).
+    external: not the built-in screen (also a Steam Machine's TV); rates: its refresh rates (an
+    external display: the one it runs at); max_hz: the highest (0: unknown); builtin_rates: the
+    built-in screen's, for Steam's settings."""
+    if _display_cache["info"] is None or time.time() - _display_cache["at"] > 2:
+        _display_cache["info"] = _display_info()
+        _display_cache["at"] = time.time()
+    return copy.deepcopy(_display_cache["info"])
+
+
+def _display_info() -> dict:
+    builtin = builtin_rates()
+    ext = [name for name, external in _connectors() if external]
+    if not ext:
+        return {"external": False, "rates": builtin, "max_hz": builtin[-1] if builtin else 0,
+                "builtin_rates": builtin}
+    hz = _xprop_root("GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK") or 0
+    if not 10 <= hz <= 1000:
+        hz = max((r[1] for r in map(_connector_rates, ext) if r), default=0)
+    return {"external": True, "rates": [hz] if hz else [], "max_hz": hz, "builtin_rates": builtin}
+
+
+def refresh_rates(model=None):
+    """The refresh rates of the display that shows the game, checked now (see display_info)."""
+    return display_info()["rates"]
+
+
+def default_fps(model=None):
+    """A game that is turned on for the first time starts at the display's highest refresh rate, like
+    Steam's own frame limit: nothing changes until the user lowers it (60 while it is unknown)."""
+    return display_info()["max_hz"] or 60
 
 
 def valid_appid(appid):
@@ -649,7 +745,8 @@ def _clean(s, model):
     """A complete, valid settings entry (enabled, fps, method)."""
     s = s if isinstance(s, dict) else {}
     try:
-        fps = int(round(float(s.get("fps", default_fps(model)))))
+        fps = s.get("fps")
+        fps = int(round(float(fps))) if fps is not None else default_fps(model)
     except (TypeError, ValueError):
         fps = default_fps(model)
     method = s.get("method") if s.get("method") in METHODS else "early"
@@ -730,10 +827,6 @@ class Store:
                 raw = json.load(fh)
         except (OSError, ValueError):
             raw = {}
-        # the built-in screen's refresh range as Steam last reported it (see SCREEN), first: the
-        # games' defaults depend on it
-        self.data["screen"] = clean_screen(raw.get("screen") if isinstance(raw, dict) else None)
-        SCREEN.update(self.data["screen"])
         self.data["games"] = {}
         for appid, g in (raw.get("games") or {}).items():
             if str(appid).isdigit() and isinstance(g, dict):
@@ -1111,7 +1204,9 @@ class Plugin:
     # --- information
     async def get_info(self) -> dict:
         layer = await self._run(mangohud_layer)
-        return {"model": self.model, "refresh_rates": refresh_rates(self.model), "default_fps": default_fps(self.model),
+        display = await self._run(display_info)
+        return {"model": self.model, "refresh_rates": display["rates"], "default_fps": display["max_hz"] or 60,
+                "display": display,
                 "layer": layer, "conf_dir": CONF_DIR}
 
     # --- one game
@@ -1166,20 +1261,6 @@ class Plugin:
         decky.logger.info("frontend: %s", str(message)[:2000])
 
     # --- Steam's frame limit and refresh rate, set by the frontend to fit the limit
-    async def set_screen_rates(self, lo: int, hi: int) -> bool:
-        """The built-in screen's refresh range as Steam reports it (frontend). Kept for the defaults
-        and for the next start. Not taken while an external display is connected (Steam may then
-        report that display's). True: known now (also unchanged), False: not taken."""
-        new = clean_screen({"min": lo, "max": hi})
-        if not new["max"] or await self._run(external_display):
-            return False
-        if new != self.store.data.get("screen"):
-            self.store.data["screen"] = new
-            SCREEN.update(new)
-            await self._run(self.store.save)
-            decky.logger.info("built-in screen: %s-%s Hz (from Steam)", new["min"], new["max"])
-        return True
-
     async def get_steam_auto(self) -> bool:
         return self.store.data["steam_auto"]
 

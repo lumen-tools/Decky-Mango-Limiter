@@ -1,6 +1,6 @@
 # Decky Mango Limiter
 
-A frame rate limiter for the Steam Deck that uses **MangoHud's own limiter**:
+A frame rate limiter for SteamOS devices (Steam Deck, Legion Go S, Steam Machine …) that uses **MangoHud's own limiter**:
 
 - **Early** waits right before a frame is shown: the flattest frame times (like RTSS' *front edge sync*).
 - **Late** waits right after it: the lowest input latency.
@@ -31,8 +31,8 @@ a list of the installed games (Steam and non-Steam, the most recently played fir
 with **Turn on all** and **Turn off all**. A game switched on there gets the launch option right away;
 switched off, its limit is turned off and the launch option taken out.
 
-A game turned on for the first time starts at the screen's highest refresh rate (60 on the LCD Deck, 90
-on the OLED Deck, more on other handhelds) with Early, like Steam's own frame limit: nothing changes
+A game turned on for the first time starts at the highest refresh rate of the display that shows the game (60 on the
+LCD Deck, 90 on the OLED Deck, e.g. 120 on other handhelds or a TV) with Early, like Steam's own frame limit: nothing changes
 until you lower the frame rate in the running game. So *Turn on all* only prepares every game. OpenGL
 games are only found at their first start, so they still need one restart.
 
