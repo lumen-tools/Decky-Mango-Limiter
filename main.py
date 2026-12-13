@@ -576,17 +576,39 @@ def _deck_model():
     return {"Jupiter": "lcd", "Galileo": "oled"}.get(product)
 
 
+# The built-in screen's refresh range as Steam reports it (the frontend passes it on through
+# set_screen_rates), kept in settings.json so it is known at the next start before Steam reports.
+# This makes the defaults fit any SteamOS handheld, not only the Deck (e.g. a 120 Hz screen).
+# 0/0: not known yet.
+SCREEN = {"min": 0, "max": 0}
+
+
+def clean_screen(raw) -> dict:
+    """A valid refresh range from settings.json or the frontend, else 0/0."""
+    try:
+        lo, hi = int(raw.get("min") or 0), int(raw.get("max") or 0)
+    except (AttributeError, TypeError, ValueError):
+        return {"min": 0, "max": 0}
+    return {"min": lo, "max": hi} if 10 <= lo <= hi <= 500 else {"min": 0, "max": 0}
+
+
 def refresh_rates(model):
-    """The refresh rates of the Deck's built-in screen (LCD 40-60 Hz, OLED 45-90 Hz)."""
-    lo, hi = (45, 90) if model == "oled" else (40, 60)
+    """The refresh rates of the built-in screen: what Steam reported, else the Deck's own (LCD
+    40-60 Hz, OLED 45-90 Hz), else [] (another device before Steam has reported: nothing is guessed)."""
+    if SCREEN["max"] >= SCREEN["min"] > 0:
+        lo, hi = SCREEN["min"], SCREEN["max"]
+    elif model in ("lcd", "oled"):
+        lo, hi = (45, 90) if model == "oled" else (40, 60)
+    else:
+        return []
     return list(range(lo, hi + 1))
 
 
 def default_fps(model):
     """A game that is turned on for the first time starts at the screen's highest refresh rate, like
-    Steam's own frame limit: nothing changes until the user lowers it. (The frontend passes the
-    highest rate Steam reports, also on other handhelds; this is the fallback.)"""
-    return refresh_rates(model)[-1]
+    Steam's own frame limit: nothing changes until the user lowers it (60 while it is not known)."""
+    rates = refresh_rates(model)
+    return rates[-1] if rates else 60
 
 
 def valid_appid(appid):
@@ -708,6 +730,10 @@ class Store:
                 raw = json.load(fh)
         except (OSError, ValueError):
             raw = {}
+        # the built-in screen's refresh range as Steam last reported it (see SCREEN), first: the
+        # games' defaults depend on it
+        self.data["screen"] = clean_screen(raw.get("screen") if isinstance(raw, dict) else None)
+        SCREEN.update(self.data["screen"])
         self.data["games"] = {}
         for appid, g in (raw.get("games") or {}).items():
             if str(appid).isdigit() and isinstance(g, dict):
@@ -1140,6 +1166,20 @@ class Plugin:
         decky.logger.info("frontend: %s", str(message)[:2000])
 
     # --- Steam's frame limit and refresh rate, set by the frontend to fit the limit
+    async def set_screen_rates(self, lo: int, hi: int) -> bool:
+        """The built-in screen's refresh range as Steam reports it (frontend). Kept for the defaults
+        and for the next start. Not taken while an external display is connected (Steam may then
+        report that display's). True: known now (also unchanged), False: not taken."""
+        new = clean_screen({"min": lo, "max": hi})
+        if not new["max"] or await self._run(external_display):
+            return False
+        if new != self.store.data.get("screen"):
+            self.store.data["screen"] = new
+            SCREEN.update(new)
+            await self._run(self.store.save)
+            decky.logger.info("built-in screen: %s-%s Hz (from Steam)", new["min"], new["max"])
+        return True
+
     async def get_steam_auto(self) -> bool:
         return self.store.data["steam_auto"]
 
