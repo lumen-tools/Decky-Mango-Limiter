@@ -46,8 +46,8 @@ join is shown as such.
 
 Steam's own frame limit counts against this one. With **Set Steam's refresh rate** on (the default),
 the plugin does it for you while a game is limited: it turns on **Disable Frame Limit** in Steam's
-Performance menu and sets the highest refresh rate your frame rate fits (e.g. 60 Hz for 30 FPS, 40 Hz
-for 40 FPS). It does this only in the game's own Steam profile: it turns on **Use per-game profile**
+Performance menu and sets the refresh rate equal to your frame rate if the screen can run at it, else the
+highest one your frame rate fits (e.g. 40 Hz for 40 FPS, 60 Hz for 30 FPS). It does this only in the game's own Steam profile: it turns on **Use per-game profile**
 for the game and waits until Steam has loaded that profile (a few seconds after the start), so Steam's
 global profile is never changed. It keeps them while the game is limited (turned on or changed in
 Steam, they are set again). When the game ends, Steam goes back to its global profile by itself; when
