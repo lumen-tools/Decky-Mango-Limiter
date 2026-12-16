@@ -59,7 +59,7 @@ interface Live {
   anti_cheat: boolean;
   anti_cheat_ok: boolean;
   frame_generation_by: string | null;
-  // what Decky Smooth Frames or LS Deck does in this game (it then limits it, not the Mango Limiter)
+  // what Decky Smooth Frames or Decky LS does in this game (it then limits it, not the Mango Limiter)
   other: { name: string; limit: number; output: number; frame_generation: boolean } | null;
   external: boolean; // an external display is connected
   with_option: boolean; // the game was started with the limiter's launch option
@@ -315,7 +315,7 @@ async function ensureAttached(appid: string, name: string): Promise<Game | null>
   const live = await getLive(appid);
   if (live.anti_cheat && !live.anti_cheat_ok) return g;
   let opts = await readLaunchOptions(appid, isShortcut(appid));
-  // Decky Smooth Frames or LS Deck limits this game with its own MangoHud: the Mango Limiter has
+  // Decky Smooth Frames or Decky LS limits this game with its own MangoHud: the Mango Limiter has
   // nothing to do there, so it does not go in, and an entry from before is taken out
   if (live.frame_generation_by) {
     if (opts.includes("decky-mango-limiter")) await applyLaunchOptions(appid, name, "", false);
@@ -340,13 +340,13 @@ async function ensureAttached(appid: string, name: string): Promise<Game | null>
 // longer runs, they can keep MangoHud out of the game.
 const OTHER_WRAPPERS = [
   { plugin: "smooth-frames", name: "Decky Smooth Frames", re: /\S*smooth-frames-run(?:\s+\d+)?\s*/g },
-  { plugin: "ls-deck", name: "LS Deck", re: /\S*ls-deck-run(?:\s+\d+)?\s*/g },
+  { plugin: "ls-deck", name: "Decky LS", re: /\S*ls-deck-run(?:\s+\d+)?\s*/g },
 ];
 
 // Only one lumen-tools plugin (or other frame generation tool) per game: a game that carries one of
 // these in its launch options is not turned on here (turn it off there first).
 const FRAME_GEN_TOOLS = [
-  { match: "ls-deck-run", name: "LS Deck" },
+  { match: "ls-deck-run", name: "Decky LS" },
   { match: "smooth-frames-run", name: "Decky Smooth Frames" },
   { match: "mako-run", name: "MAKO" },
   { match: "mako-launch", name: "MAKO" },
@@ -1210,7 +1210,7 @@ function RemoveEverywhere() {
   const [busy, setBusy] = useState(false);
   const [count, setCount] = useState(0);
   useEffect(() => {
-    // games where the Mango Limiter is on alone (not those Smooth Frames or LS Deck limit)
+    // games where the Mango Limiter is on alone (not those Smooth Frames or Decky LS limit)
     attachedGames(true).then((g) => setCount(Object.keys(g).length)).catch(() => {});
   }, []);
   return (
@@ -1221,7 +1221,7 @@ function RemoveEverywhere() {
           disabled={busy || count === 0}
           onClick={async () => {
             setBusy(true);
-            // every entry of the Mango Limiter, also one left in a game of Smooth Frames or LS Deck
+            // every entry of the Mango Limiter, also one left in a game of Smooth Frames or Decky LS
             const games = await attachedGames(false);
             let failed = 0;
             for (const [appid, name] of Object.entries(games)) {
@@ -1412,7 +1412,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
         const g = await ensureAttached(app.appid, app.name);
         if (g) setGameState(g);
       } else {
-        // off: the launch option leaves at once (as in LS Deck and Smooth Frames). The running game
+        // off: the launch option leaves at once (as in Decky LS and Smooth Frames). The running game
         // keeps MangoHud until it ends, so turning the limit on again works without a restart.
         await applyLaunchOptions(app.appid, app.name, "", false);
         setGameState(await getGame(app.appid, app.name));
@@ -1423,7 +1423,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
     else saveTimer.current = window.setTimeout(doSave, 300);
   };
 
-  // Decky Smooth Frames or LS Deck limits the running game: said first, so the settings below
+  // Decky Smooth Frames or Decky LS limits the running game: said first, so the settings below
   // (which then only apply to other games) are not taken for this game's limit
   const other = app && live?.frame_generation_by ? live.other : null;
   const controlsSection = (
@@ -1486,7 +1486,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
     </PanelSection>
   );
 
-  // Decky Smooth Frames or LS Deck limits the running game: only its limit is shown here, no
+  // Decky Smooth Frames or Decky LS limits the running game: only its limit is shown here, no
   // controls (the Mango Limiter's frame rate does not apply to this game; it is set outside it)
   const settingsSection =
     app && live?.frame_generation_by ? (

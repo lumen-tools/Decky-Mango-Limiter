@@ -121,8 +121,8 @@ games = run(p.installed_games())
 check([g for g in games if g["appid"] != "1238810"]  # 1238810: the anti-cheat test's game, no name
       == [{"appid": "1237950", "name": "STAR WARS Battlefront II"}, {"appid": "1237970", "name": "Titanfall 2"}],
       "installed games from every Steam library, Proton left out")
-main.shared_write("ls-deck", "LS Deck", {"1237970": {"frame_generation": True, "limit": 30, "output": 60}})
-check(run(p.game_check("1237970"))["frame_generation_by"] == "LS Deck", "game check: another plugin limits the game")
+main.shared_write("ls-deck", "Decky LS", {"1237970": {"frame_generation": True, "limit": 30, "output": 60}})
+check(run(p.game_check("1237970"))["frame_generation_by"] == "Decky LS", "game check: another plugin limits the game")
 check(run(p.game_check("1237950")) == {"anti_cheat": False, "anti_cheat_allowed": False, "frame_generation_by": ""},
       "game check: free game")
 main.shared_remove("ls-deck")

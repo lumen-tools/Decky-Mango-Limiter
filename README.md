@@ -23,7 +23,7 @@ as it is. MangoHud watches the file and re-reads it when it changes: the plugin 
 change a setting, so no restart is needed after the first one.
 
 Turning **Limit frame rate** off in a running game ends the limit at once and takes the launch option
-out right away, as LS Deck and Decky Smooth Frames do. MangoHud stays in the game until it ends, so
+out right away, as Decky LS and Decky Smooth Frames do. MangoHud stays in the game until it ends, so
 turning the limit on again in the same session works at once too (an easy A/B comparison).
 
 To skip even that first restart, turn games on before they start: **Manually activate for game** opens
@@ -59,10 +59,9 @@ frame rate is allowed and only Steam's frame limit is turned off. Turn off the g
 
 ## Works with the other lumen-tools plugins
 
-Decky Mango Limiter, Steadyframe Limiter, Decky Smooth Frames, LS Deck and DeckGlass tell each other what
-they do in which game (`~/.local/share/lumen-tools/deck`). Where Smooth Frames or LS Deck generate
-frames, they limit the real frames themselves and the Mango Limiter steps back (`fps_limit=0`) in that
-game; where the Mango Limiter limits, Steadyframe steps back.
+Decky Mango Limiter, Decky Smooth Frames, Decky LS and Decky Glass tell each other what they do in which
+game (`~/.local/share/lumen-tools/deck`). Where Decky Smooth Frames or Decky LS generate frames, they limit
+the real frames themselves and the Mango Limiter steps back (`fps_limit=0`) in that game.
 
 ## Flatpak apps (e.g. RetroDECK)
 
@@ -71,7 +70,7 @@ version per Flatpak runtime (24.08, 25.08, …), and Flatpak does not install it
 of it automatically: when it starts, it installs or updates MangoHud for every runtime version your Flatpak apps use and
 removes versions nothing uses any more. If no Flatpak app needs MangoHud, the newest version stays installed
 for apps installed later and the others are removed. All of this happens in your own Flatpak installation (`--user`), which the plugin may change without a password; Flatpak apps installed system-wide use it too. MangoHud versions installed system-wide are left as they are. Nothing else is touched. **Check now** (in the panel, under *MangoHud for Flatpak
-apps*) does the same at once and shows below what it did. Decky Mango Limiter, LS Deck and Decky Smooth Frames all do
+apps*) does the same at once and shows below what it did. Decky Mango Limiter, Decky LS and Decky Smooth Frames all do
 this; one check is enough for all of them.
 
 By hand, in the desktop mode's terminal:

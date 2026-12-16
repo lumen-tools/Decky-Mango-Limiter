@@ -16,7 +16,7 @@ MangoHud watches that file and reads it again when it changes, so changes apply 
 runs. Only the first start after the launch option was added needs the game to start again.
 
 The files say fps_limit=0 (no limit) whenever the plugin is not running, in games with anti-cheat
-the user has not allowed, and where Decky Smooth Frames or LS Deck generate frames (they limit
+the user has not allowed, and where Decky Smooth Frames or Decky LS generate frames (they limit
 the real frames themselves). Settings: DECKY_PLUGIN_SETTINGS_DIR/settings.json.
 """
 
@@ -32,10 +32,10 @@ import time
 import decky
 
 # --- lumen-tools shared status (begin) ---
-# The Decky plugins by lumen-tools (Steadyframe Limiter, Decky Mango Limiter, Decky Smooth Frames,
-# LS Deck, DeckGlass) tell each other what they do in which game, so that nothing runs twice.
+# The Decky plugins by lumen-tools (Decky Mango Limiter, Decky Smooth Frames,
+# Decky LS, Decky Glass) tell each other what they do in which game, so that nothing runs twice.
 # Every plugin writes ~/.local/share/lumen-tools/deck/<plugin>.json and reads the files of the others:
-#   {"plugin": "ls-deck", "name": "LS Deck", "time": <seconds since 1970>,
+#   {"plugin": "ls-deck", "name": "Decky LS", "time": <seconds since 1970>,
 #    "games": {"<appid>": {"frame_generation": true, "limit": 30, "output": 60, "scaling": false}}, ...}
 # "limit": the plugin holds this game's real frames at that rate (0: it does not limit them);
 # "output": frames per second on screen. A file older than SHARED_MAX_AGE seconds belongs to a
@@ -389,7 +389,7 @@ def installed_games():
 # a system-wide installation needs one (in Game Mode nobody can give it: "Deploy not allowed for user").
 # Flatpak apps installed system-wide (RetroDECK ...) load extensions from the user's installation too.
 # MangoHud versions installed system-wide are left as they are. Nothing else is touched.
-# Same block in all lumen-tools Decky plugins (Mango Limiter, LS Deck, Smooth Frames).
+# Same block in all lumen-tools Decky plugins (Mango Limiter, Decky LS, Smooth Frames).
 import fcntl as _fp_fcntl
 
 FLATPAK_MANGOHUD = "org.freedesktop.Platform.VulkanLayer.MangoHud"
@@ -609,7 +609,7 @@ DECK_MODEL = _deck_model()
 DECK_RATES = {"lcd": (40, 60), "oled": (45, 90)}.get(DECK_MODEL or "")
 
 # ---------------------------------------------------------------------------------------------
-# lumen-tools display (same block in LS Deck, Smooth Frames and Mango Limiter)
+# lumen-tools display (same block in Decky LS, Smooth Frames and Mango Limiter)
 # The display that shows the game is checked whenever it matters (nothing is learned or stored),
 # on any SteamOS device: a handheld's built-in screen, a dock, a TV or a Steam Machine.
 #   built-in screen: the refresh rates from its EDID (the Deck: its known range)
@@ -896,7 +896,7 @@ def write_in_place(path, text):
 
 
 def other_limiter(appid):
-    """What Decky Smooth Frames or LS Deck does in this game (for the panel): its name, the limit of
+    """What Decky Smooth Frames or Decky LS does in this game (for the panel): its name, the limit of
     the real frames, the frames per second on screen and whether it generates frames now."""
     for g in shared_game(PLUGIN_ID, appid):
         if g.get("frame_generation") or (g.get("limit") or 0) > 0:
@@ -906,7 +906,7 @@ def other_limiter(appid):
 
 
 def frame_generation_by(appid):
-    """Decky Smooth Frames or LS Deck generating frames in this game, or holding its real frames in
+    """Decky Smooth Frames or Decky LS generating frames in this game, or holding its real frames in
     Compare (frame generation paused, the limit stays): they limit it and set Steam's refresh rate
     themselves. In Compare the Mango Limiter must stay out too, else both set the refresh rate."""
     for g in shared_game(PLUGIN_ID, appid):
@@ -1328,7 +1328,7 @@ class Plugin:
         appid = valid_appid(appid)
         return {"anti_cheat": await self._run(has_anti_cheat, appid),
                 "anti_cheat_allowed": await self._run(anti_cheat_allowed, appid),
-                # Decky Smooth Frames or LS Deck limits this game (the Mango Limiter stays out)
+                # Decky Smooth Frames or Decky LS limits this game (the Mango Limiter stays out)
                 "frame_generation_by": await self._run(frame_generation_by, appid) or ""}
 
     async def get_game(self, appid: str, name: str = "") -> dict:
@@ -1356,7 +1356,7 @@ class Plugin:
         """Games that carry the limiter's launch option: the ones the plugin added it to, and the
         ones Steam's settings still show it for (also when the plugin's own list was lost).
         alone: only games where the Mango Limiter is on alone (not those Decky Smooth Frames or
-        LS Deck limit; it takes itself out of them at their next start)."""
+        Decky LS limit; it takes itself out of them at their next start)."""
         games = dict(self.store.data["attached"])
         for appid in await self._run(games_with_launch_option_part, "decky-mango-limiter"):
             games.setdefault(appid, "")
