@@ -135,11 +135,32 @@ with open(main.SETTINGS_FILE, "w") as fh:
                "attached": {"10": "Own", "20": "Global"}}, fh)
 old = main.Store(None)
 old.load()
-check(old.data["games"]["20"] == {"enabled": True, "fps": 45, "method": "late", "name": "Global"}
+check(old.data["games"]["20"] == {"enabled": True, "fps": 45, "method": "late", "name": "Global", "own": True}
       and old.data["games"]["10"]["fps"] == 50 and "global" not in old.data and old.data["version"] == 2,
       "1.0.x settings: a game on the global settings keeps them as its own, own profiles stay")
 with open(main.SETTINGS_FILE, "w") as fh:
     fh.write(saved)
+
+# default profile: copied by a game when it starts, its own from then on
+run(p.set_default_profile(50, "late"))
+run(p.set_game("77", "New", True, 50, "late", False))
+run(p.attached("77", "New", True))
+run(p.set_default_profile(45, "early"))
+g = run(p.get_game("77"))
+check(g["fps"] == 45 and g["method"] == "early" and not g["own"], "not started yet: follows the default profile")
+real_procs, real_started = main.game_processes, main.started_with
+main.game_processes = lambda appid: [1] if appid == "77" else []
+main.started_with = lambda pids, marker=b"": bool(pids)
+run(p.set_default_profile(30, "late"))
+g = run(p.get_game("77"))
+check(g["fps"] == 45 and g["own"], "started: its own profile, the default profile no longer changes it")
+run(p.delete_game("77"))
+g = run(p.get_game("77"))
+check(not g["profile"] and not g["enabled"] and not g["attached"] and "fps_limit=0\n" in conf("77"),
+      "deleted while it runs: off, no limit at once")
+main.game_processes, main.started_with = real_procs, real_started
+run(p.set_default_profile(None, "early"))
+check(run(p.get_default_profile()) == {"fps": None, "method": "early"}, "default profile reset")
 
 run(p._unload())
 check("fps_limit=0\n" in conf("570"), "plugin stops: no game is limited")

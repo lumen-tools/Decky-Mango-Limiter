@@ -923,11 +923,15 @@ class Store:
     "games" holds each game's settings (on/off, frame rate, method); a game without an entry is off.
     "attached": the games whose launch options carry the limiter.
     Up to 1.0.x there were global settings for every game without its own profile (version 1). They
-    are gone: each game is on or off by itself (owner's decision, 1.1.0)."""
+    are gone: each game is on or off by itself (owner's decision, 1.1.0).
+    "default_profile" (1.2.7) is no global limit: a game turned on for the first time copies it when it
+    starts, and the copy is its own from then on ("own": True). It holds only what the user changed;
+    without a frame rate a new game starts at the screen's highest refresh rate."""
 
     def __init__(self, model=None):
         self.model = model
-        self.data = {"version": SETTINGS_VERSION, "games": {}, "attached": {}, "steam_auto": True, "gl": {}}
+        self.data = {"version": SETTINGS_VERSION, "games": {}, "attached": {}, "steam_auto": True, "gl": {},
+                     "default_profile": {}}
 
     def load(self):
         try:
@@ -938,18 +942,51 @@ class Store:
         self.data["games"] = {}
         for appid, g in (raw.get("games") or {}).items():
             if str(appid).isdigit() and isinstance(g, dict):
-                self.data["games"][str(appid)] = {**_clean(g, self.model), "name": str(g.get("name") or "")}
+                self.data["games"][str(appid)] = {**_clean(g, self.model), "name": str(g.get("name") or ""),
+                                                 "own": g.get("own", True) is not False}
         self.data["attached"] = {str(a): str(n) for a, n in (raw.get("attached") or {}).items() if str(a).isdigit()}
         if raw and int(raw.get("version") or 1) < SETTINGS_VERSION:
             # from 1.0.x: every game that carries the limiter and followed the global settings
             # keeps them as its own, so nothing changes for it
             old = _clean(raw.get("global"), self.model)
             for appid, name in self.data["attached"].items():
-                self.data["games"].setdefault(appid, {**old, "name": name})
+                self.data["games"].setdefault(appid, {**old, "name": name, "own": True})
         self.data["version"] = SETTINGS_VERSION
         # games that draw with OpenGL: MangoHud joins them through its "mangohud" command
         self.data["gl"] = {str(a): str(n) for a, n in (raw.get("gl") or {}).items() if str(a).isdigit()}
         self.data["steam_auto"] = raw.get("steam_auto", True) is not False
+        self.data["default_profile"] = self._clean_default(raw.get("default_profile"))
+
+    # --- the default profile
+    def _clean_default(self, d):
+        d = d if isinstance(d, dict) else {}
+        out = {}
+        if isinstance(d.get("fps"), (int, float)) and not isinstance(d["fps"], bool):
+            out["fps"] = _clean(d, self.model)["fps"]
+        if d.get("method") in METHODS and d["method"] != "early":
+            out["method"] = d["method"]
+        return out
+
+    def default_profile(self):
+        """fps None: the screen's highest refresh rate."""
+        d = self.data["default_profile"]
+        return {"fps": d.get("fps"), "method": d.get("method", "early")}
+
+    def set_default_profile(self, fps, method):
+        self.settle()  # games started meanwhile keep the default profile they started with
+        self.data["default_profile"] = self._clean_default({"fps": fps, "method": method})
+        d = self.default_profile()
+        for g in self.data["games"].values():
+            if not g["own"]:
+                g.update(fps=d["fps"] or default_fps(self.model), method=d["method"])
+
+    def settle(self):
+        """A game without its own profile that now runs with the limiter has one from here on."""
+        changed = False
+        for appid, g in self.data["games"].items():
+            if not g["own"] and g["enabled"] and started_with(game_processes(appid)):
+                g["own"] = changed = True
+        return changed
 
     def save(self):
         os.makedirs(os.path.dirname(SETTINGS_FILE), exist_ok=True)
@@ -960,9 +997,10 @@ class Store:
 
     # --- what applies to a game
     def effective(self, appid):
-        """The game's settings; "profile": False for a game that was never turned on (it is off)."""
+        """The game's settings; "profile": False for a game without any (it is off). "own": the settings
+        are its own (else they follow the default profile until it starts)."""
         g = self.data["games"].get(appid)
-        return {**(g if g else _clean({"enabled": False, "fps": default_fps(self.model)}, self.model)),
+        return {**(g if g else {**_clean({"enabled": False, "fps": default_fps(self.model)}, self.model), "own": False}),
                 "profile": bool(g)}
 
     def game_view(self, appid, name=""):
@@ -970,7 +1008,7 @@ class Store:
         e = self.effective(appid)
         name = name or (self.data["games"].get(appid) or {}).get("name") or self.data["attached"].get(appid, "")
         return {"appid": appid, "name": name, "enabled": e["enabled"], "fps": e["fps"], "method": e["method"],
-                "profile": e["profile"], "attached": appid in self.data["attached"], "part": launch_part(appid),
+                "profile": e["profile"], "own": e["own"], "attached": appid in self.data["attached"], "part": launch_part(appid),
                 "gl": appid in self.data["gl"]}
 
     def limit_for(self, appid):
@@ -1253,6 +1291,8 @@ class Plugin:
         while True:
             await asyncio.sleep(2)
             try:
+                if await self._run(self.store.settle):
+                    await self._run(self.store.save)
                 await self._run(self.store.write_configs)
             except Exception as err:  # noqa: BLE001
                 decky.logger.error(f"update: {err}")
@@ -1270,7 +1310,7 @@ class Plugin:
 
     async def _uninstall(self):
         # Also called on updates, so the settings stay. Games keep the launch option until
-        # "Remove from all games"; their MangoHud files say fps_limit=0 (see _unload).
+        # "Delete all game profiles"; their MangoHud files say fps_limit=0 (see _unload).
         shared_remove(PLUGIN_ID)
 
     # --- MangoHud for Flatpak apps (lumen-tools mangohud flatpak block)
@@ -1334,12 +1374,36 @@ class Plugin:
     async def get_game(self, appid: str, name: str = "") -> dict:
         return self.store.game_view(appid, name)
 
-    async def set_game(self, appid: str, name: str, enabled: bool, fps: float, method: str) -> dict:
+    async def set_game(self, appid: str, name: str, enabled: bool, fps: float, method: str, own: bool = True) -> dict:
+        """own False: turned on in the list before the start; the settings follow the default profile
+        until the game starts."""
         appid = valid_appid(appid)
         self.store.data["games"][appid] = {**_clean({"enabled": enabled, "fps": fps, "method": method}, self.model),
-                                           "name": name}
+                                           "name": name, "own": bool(own)}
         await self._run(self._save_and_write)
         return self.store.game_view(appid, name)
+
+    async def delete_game(self, appid: str) -> dict:
+        """Deletes the game's profile and turns the limiter off for it, at once in a running game."""
+        appid = valid_appid(appid)
+        g = self.store.data["games"].pop(appid, None)
+        self.store.data["attached"].pop(appid, None)
+        await self._run(self._release, appid)
+        await self._run(self._save_and_write)
+        return self.store.game_view(appid, (g or {}).get("name", ""))
+
+    async def profiles(self) -> list:
+        """The games with settings: [{"appid", "name", "own"}]."""
+        return [{"appid": a, "name": g["name"], "own": g["own"]} for a, g in self.store.data["games"].items()]
+
+    async def get_default_profile(self) -> dict:
+        return self.store.default_profile()
+
+    async def set_default_profile(self, fps, method: str) -> dict:
+        """What a game without its own profile starts with. fps None: the highest refresh rate."""
+        await self._run(self.store.set_default_profile, fps, method)
+        await self._run(self._save_and_write)
+        return self.store.default_profile()
 
     async def attached(self, appid: str, name: str, on: bool) -> dict:
         """The frontend added (on) or removed the limiter's launch option for this game."""

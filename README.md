@@ -31,7 +31,7 @@ a list of the installed games (Steam and non-Steam, the most recently played fir
 with **Turn on all** and **Turn off all**. A game switched on there gets the launch option right away;
 switched off, its limit is turned off and the launch option taken out.
 
-A game turned on for the first time starts at the highest refresh rate of the display that shows the game (60 on the
+A game turned on for the first time starts with your default profile: until you change that, at the highest refresh rate of the display that shows the game (60 on the
 LCD Deck, 90 on the OLED Deck, e.g. 120 on other handhelds or a TV) with Early, like Steam's own frame limit: nothing changes
 until you lower the frame rate in the running game. So *Turn on all* only prepares every game. OpenGL
 games are only found at their first start, so they still need one restart.
@@ -56,6 +56,19 @@ screen's highest rate. External displays are left alone; there, and with the swi
 that fit. The frame rate slider only offers frame rates that fit the screen's refresh rates, like
 Steam's (on the LCD Deck no 31-39 FPS). With VRR on in Steam (external displays that support it) any
 frame rate is allowed and only Steam's frame limit is turned off. Turn off the game's own limit as well.
+
+## Default profile and game profiles
+
+While no game runs, the panel shows the **default profile**. A game without its own profile takes a copy of it when it
+starts, and from then on that copy is the game's own profile: changes made in the game stay there, and later changes to the
+default profile do not touch it. It holds the
+frame rate and the method; until you change it, that is the screen's highest refresh rate with Early.
+
+- **Turning a game off** keeps its profile.
+- **Delete game profile** (in the running game, or in the list under *Manually activate for game*) deletes one game's
+  settings and launch option and turns the limiter off for it, at once also in a running game. Turned on again,
+  the game starts from the default profile.
+- **Delete all game profiles** does this for every game. The default profile stays; *Reset default profile* sets it back.
 
 ## Works with the other lumen-tools plugins
 
@@ -91,7 +104,7 @@ other lumen-tools plugins, and **Ignore all anti-cheat games again** takes every
 
 ## Uninstalling
 
-Press **Remove from all games** first: it takes the part out of every game's launch options. While the
+Press **Delete all game profiles** first: it takes the part out of every game's launch options. While the
 plugin is not running, the files say `fps_limit=0`, so games are never limited without it.
 
 ## Credits

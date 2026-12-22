@@ -7,7 +7,7 @@ import { ButtonItem, DropdownItem } from "./menufocus";
 import { callable, definePlugin, toaster } from "@decky/api";
 import { useEffect, useRef, useState } from "react";
 import { MdSpeed } from "react-icons/md";
-import { GamesPage, ListedGame, OpenGamesButton, useGameCount } from "./games";
+import { askDelete, GamesPage, ListedGame, OpenGamesButton } from "./games";
 import { MangoFlatpakSection } from "./flatpak";
 
 // ---------------------------------------------------------------------------------------------
@@ -31,12 +31,20 @@ interface Settings {
   method: Method;
 }
 
-// A game's settings. profile: false for a game that was never turned on (it is off; turned on, it
-// starts at the screen's highest refresh rate with Early, like Steam's own frame limit).
+// What a game without its own profile starts with. fps null: the screen's highest refresh rate (with
+// Early like Steam's own frame limit: nothing changes until the frame rate is lowered).
+interface DefaultSettings {
+  fps: number | null;
+  method: Method;
+}
+
+// A game's settings. profile: false for a game without any (it is off). own: they are its own profile
+// (else the game was turned on in the list and takes the default profile when it starts).
 interface Game extends Settings {
   appid: string;
   name: string;
   profile: boolean;
+  own: boolean;
   attached: boolean; // the game's launch options carry the limiter
   part: string; // what goes in front of %command%
   gl: boolean; // the game draws with OpenGL: MangoHud's command goes right before %command% as well
@@ -61,7 +69,11 @@ interface Live {
 
 const getInfo = callable<[], Info>("get_info");
 const getGame = callable<[appid: string, name: string], Game>("get_game");
-const setGame = callable<[appid: string, name: string, enabled: boolean, fps: number, method: Method], Game>("set_game");
+const setGame = callable<[appid: string, name: string, enabled: boolean, fps: number, method: Method, own: boolean], Game>("set_game");
+const deleteGame = callable<[appid: string], Game>("delete_game");
+const getProfiles = callable<[], { appid: string; name: string; own: boolean }[]>("profiles");
+const getDefaultProfile = callable<[], DefaultSettings>("get_default_profile");
+const setDefaultProfile = callable<[fps: number | null, method: Method], DefaultSettings>("set_default_profile");
 const setAttached = callable<[appid: string, name: string, on: boolean], Game>("attached");
 const attachedGames = callable<[alone: boolean], Record<string, string>>("attached_games");
 const getLive = callable<[appid: string], Live>("get_live");
@@ -180,7 +192,7 @@ interface RunningApp {
 // Steam reports no running game for a moment now and then (since its client update of 16.12.2026,
 // e.g. while one of its menus is open). The panel keeps the game until Steam has reported none, or
 // another one, for 4 s: dropping and rebuilding the game's settings took away the control that had
-// the focus, and the press went on to another one ("Remove … from all games").
+// the focus, and the press went on to another one ("Delete all game profiles").
 let appMissingSince = 0;
 function followApp<T extends { appid: string }>(prev: T | null, now: T | null): T | null {
   if (prev && now?.appid !== prev.appid) {
@@ -1244,56 +1256,135 @@ function AntiCheatReset() {
   );
 }
 
-// Takes the limiter out of the launch options of every game it was added to.
-function RemoveEverywhere() {
+// Deletes one game's profile: its settings and launch option go, the limiter is off for it.
+async function deleteProfileOf(appid: string, name: string): Promise<string | null> {
+  const opts = await readLaunchOptions(appid, isShortcut(appid));
+  if (opts.includes("decky-mango-limiter") && !(await applyLaunchOptions(appid, name, "", false)))
+    return "could not change the launch options.";
+  await deleteGame(appid);
+  syncSteam().catch(() => {});
+  return null;
+}
+
+async function deleteTextFor(appid: string, name: string): Promise<string> {
+  const live = await getLive(appid).catch(() => null);
+  return (
+    `The settings of ${name} are deleted and the Mango Limiter is turned off for it` +
+    (live?.running ? " now. The game keeps running. " : ". ") +
+    "Turned on again, it starts from your default profile."
+  );
+}
+
+// Every game's settings and launch option go (uninstalled games too).
+function DeleteEverywhere({ onDone }: { onDone?: () => void }) {
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
-  const [ids, setIds] = useState<string[]>([]);
-  const count = ids.length; // uninstalled games too: the button cleans them up as well
-  const gameCount = useGameCount(ids, installedGames);
+  const [games, setGames] = useState<Record<string, string>>({});
+  const load = async () => {
+    const all = await attachedGames(false);
+    for (const p of await getProfiles()) all[p.appid] = p.name || all[p.appid] || "";
+    setGames(all);
+    return all;
+  };
   useEffect(() => {
-    // games where the Mango Limiter is on alone (not those Smooth Frames or Decky LS limit)
-    attachedGames(true).then((g) => setIds(Object.keys(g))).catch(() => {});
+    load().catch(() => {});
   }, []);
+  const none = Object.keys(games).length === 0;
   return (
     <PanelSection>
       <PanelSectionRow>
         <ButtonItem
           layout="below"
-          onClick={async () => {
+          description="Deletes every game's settings and launch options. Your default profile stays. Do this before uninstalling the plugin."
+          onClick={() => {
             // not disabled while it works or when there is nothing to do: a disabled button loses the
             // focus, and Steam then gives the press to another control; a press then does nothing
-            if (working.current || count === 0) return;
-            working.current = true;
-            setBusy(true);
-            // every entry of the Mango Limiter, also one left in a game of Smooth Frames or Decky LS
-            const games = await attachedGames(false);
-            let failed = 0;
-            for (const [appid, name] of Object.entries(games)) {
-              try {
-                if (!(await applyLaunchOptions(appid, name, "", false))) failed++;
-                // and off, else the game gets the launch option back at its next start
-                const g = await getGame(appid, name);
-                if (g.profile && g.enabled) await setGame(appid, name, false, g.fps, g.method);
-              } catch {
-                failed++;
-              }
-            }
-            toaster.toast({
-              title: "Decky Mango Limiter",
-              body: failed ? `Removed, except from ${failed} game(s).` : "Removed from every game's launch options.",
-            });
-            setIds(Object.keys(await attachedGames(true)));
-            working.current = false;
-            setBusy(false);
+            if (working.current || none) return;
+            askDelete(
+              "Delete all game profiles?",
+              "The settings of all games are deleted and the Mango Limiter is turned off for them. Your default profile stays.",
+              async () => {
+                if (working.current) return;
+                working.current = true;
+                setBusy(true);
+                for (const [appid, name] of Object.entries(await load().catch(() => games))) {
+                  try {
+                    await applyLaunchOptions(appid, name, "", false);
+                  } catch {
+                    /* the game may be uninstalled: delete its profile anyway */
+                  }
+                  await deleteGame(appid).catch(() => {});
+                }
+                toaster.toast({ title: "Decky Mango Limiter", body: "All game profiles deleted." });
+                await load().catch(() => {});
+                working.current = false;
+                setBusy(false);
+                syncSteam().catch(() => {});
+                onDone?.();
+              },
+            );
           }}
         >
-          {busy ? "Removing…" : count === 0 ? "No game has the limiter" : `Remove from all games${gameCount?.installed ? ` (${gameCount.installed})` : ""}`}
+          {busy ? "Deleting…" : none ? "No game profiles" : "Delete all game profiles"}
         </ButtonItem>
       </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
+// The default profile, edited while no game runs: a game without its own profile takes it when it
+// starts, and that copy is the game's own from then on.
+function DefaultProfile({ maxFps, snap }: { maxFps: number; snap: (v: number, prev: number) => number }) {
+  const [d, setD] = useState<DefaultSettings | null>(null);
+  const timer = useRef<number | null>(null);
+  useEffect(() => {
+    getDefaultProfile().then(setD).catch(() => {});
+  }, []);
+  if (!d) return null;
+  const save = (next: DefaultSettings, now = false) => {
+    setD(next);
+    if (timer.current) window.clearTimeout(timer.current);
+    const send = () => setDefaultProfile(next.fps, next.method).catch(() => {});
+    if (now) send();
+    else timer.current = window.setTimeout(send, 300);
+  };
+  const fps = Math.min(d.fps ?? maxFps, maxFps);
+  return (
+    <PanelSection title="Default profile">
       <PanelSectionRow>
-        <Note>Before uninstalling the plugin: takes the limiter out of every game's launch options again
-          {gameCount?.missing ? `, also of ${gameCount.missing} that ${gameCount.missing === 1 ? "is" : "are"} not installed` : ""}.</Note>
+        <Note>
+          A game without its own profile takes these settings when it starts. From then on they are that game&apos;s own
+          profile. Changes here do not touch games that already have a profile.
+        </Note>
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <SliderField
+          label="Frame rate"
+          description={d.fps === null ? "The screen's highest refresh rate." : undefined}
+          value={fps}
+          min={20}
+          max={maxFps}
+          step={1}
+          showValue
+          onChange={(v: number) => {
+            const to = snap(v, fps);
+            // the top of the slider: always the highest refresh rate, also of another screen
+            save({ ...d, fps: to >= maxFps ? null : to });
+          }}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <DropdownItem
+          label="Method"
+          rgOptions={METHOD_OPTIONS}
+          selectedOption={d.method}
+          onChange={(o: { data: Method }) => save({ ...d, method: o.data }, true)}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ButtonItem layout="below" onClick={() => save({ fps: null, method: "early" }, true)}>
+          Reset default profile
+        </ButtonItem>
       </PanelSectionRow>
     </PanelSection>
   );
@@ -1322,9 +1413,9 @@ async function highestFps(): Promise<number> {
   return rates.length > 0 ? rates[rates.length - 1] : info.default_fps;
 }
 
-// On: the limit is on and the game gets the launch option now (a game turned on for the first time
-// starts at the screen's highest refresh rate with Early). Off: the limit is off and the launch
-// option is taken out. Its frame rate and method are kept for the next time.
+// On: the limit is on and the game gets the launch option now. A game without its own profile takes
+// the default profile when it starts. Off: the limit is off and the launch option is taken out; its
+// own profile is kept.
 async function setGameFromList(g: ListedGame, on: boolean): Promise<string | null> {
   const cur = await getGame(g.appid, g.name);
   if (on) {
@@ -1335,13 +1426,17 @@ async function setGameFromList(g: ListedGame, on: boolean): Promise<string | nul
       return `${check.frame_generation_by} limits this game. Change the limit there – only one per game.`;
     const other = await otherFrameGen(g.appid);
     if (other) return `${other} is on for this game. Turn it off there first – only one per game.`;
+    const start = await getDefaultProfile();
+    const running = currentApp()?.appid === g.appid; // turned on in the running game: its own at once
     const after = cur.profile
-      ? await setGame(g.appid, g.name, true, cur.fps, cur.method)
-      : await setGame(g.appid, g.name, true, await highestFps(), "early");
+      ? await setGame(g.appid, g.name, true, cur.fps, cur.method, cur.own || running)
+      : await setGame(g.appid, g.name, true, start.fps ?? (await highestFps()), start.method, running);
     return (await applyLaunchOptions(g.appid, g.name, after.part, true, after.gl)) ? null : "could not change the launch options.";
   }
-  if (cur.profile) await setGame(g.appid, g.name, false, cur.fps, cur.method);
-  return (await applyLaunchOptions(g.appid, g.name, "", false)) ? null : "could not change the launch options.";
+  if (cur.own) await setGame(g.appid, g.name, false, cur.fps, cur.method, true);
+  if (!(await applyLaunchOptions(g.appid, g.name, "", false))) return "could not change the launch options.";
+  if (cur.profile && !cur.own) await deleteGame(g.appid); // never started: there is no profile to keep
+  return null;
 }
 
 function GamesView({ onBack }: { onBack: () => void }) {
@@ -1352,8 +1447,11 @@ function GamesView({ onBack }: { onBack: () => void }) {
       installed={() => installedGames()}
       enabledGames={limitedGames}
       setGame={setGameFromList}
+      ownProfiles={async () => (await getProfiles()).filter((p) => p.own).map((p) => p.appid)}
+      deleteText={(g) => deleteTextFor(g.appid, g.name)}
+      deleteProfile={(g) => deleteProfileOf(g.appid, g.name)}
       allButtons
-      note="Turned on before it starts, a game is limited from its first start (OpenGL games: one restart)."
+      note="Turned on here, a game is limited from its next start (OpenGL games: one restart), with your default profile. That copy is then its own profile."
     />
   );
 }
@@ -1391,7 +1489,14 @@ function MainContent({ openGames }: { openGames: () => void }) {
     return () => window.clearInterval(t);
   }, []);
 
+  // "Delete game profile" stays where it is after its press (a button that goes away loses the focus)
+  const [hadProfile, setHadProfile] = useState(false);
   useEffect(() => {
+    if (game?.own) setHadProfile(true);
+  }, [game?.own]);
+
+  useEffect(() => {
+    setHadProfile(false);
     setGameState(null);
     setLive(null);
     setStale([]);
@@ -1453,7 +1558,7 @@ function MainContent({ openGames }: { openGames: () => void }) {
     if (saveTimer.current) window.clearTimeout(saveTimer.current);
     setGameState({ ...game, ...s });
     const doSave = async () => {
-      setGameState(await setGame(app.appid, app.name, s.enabled, s.fps, s.method));
+      setGameState(await setGame(app.appid, app.name, s.enabled, s.fps, s.method, true));
       // turning the limit on while a game runs: the game gets the launch option now
       if (s.enabled) {
         const g = await ensureAttached(app.appid, app.name);
@@ -1481,17 +1586,17 @@ function MainContent({ openGames }: { openGames: () => void }) {
             label="Limit frame rate"
             description={app.name}
             checked={wanted ?? game.enabled}
-            // a game turned on for the first time starts at the screen's highest refresh rate with
-            // Early (like Steam's own frame limit): nothing changes until the frame rate is lowered
+            // a game turned on for the first time takes the default profile (see DefaultSettings)
             onChange={async (on: boolean) => {
               setWanted(on);
               const other = on ? await otherFrameGen(app.appid) : null;
+              const start = await getDefaultProfile();
               setWanted(null); // from here on the game's state (refused: the toggle goes back)
               if (other) {
                 toaster.toast({ title: "Decky Mango Limiter", body: `${other} is on for this game. Turn it off there first – only one per game.` });
                 return;
               }
-              save(game.profile ? { ...game, enabled: on } : { enabled: on, fps: maxFps, method: "early" }, true);
+              save(game.profile ? { ...game, enabled: on } : { enabled: on, fps: start.fps ?? maxFps, method: start.method }, true);
             }}
           />
         </PanelSectionRow>
@@ -1576,10 +1681,11 @@ function MainContent({ openGames }: { openGames: () => void }) {
             </Note>
           </PanelSectionRow>
         </PanelSection>
-        <OpenGamesButton onOpen={openGames} description="Limit a game before it starts: no restart needed." />
+        {!app && <DefaultProfile maxFps={maxFps} snap={snapFps} />}
+        <OpenGamesButton onOpen={openGames} description="Limit a game before it starts, or delete its profile." />
         <MangoFlatpakSection />
         <AntiCheatReset />
-        <RemoveEverywhere />
+        <DeleteEverywhere />
       </>
     );
 
@@ -1685,10 +1791,33 @@ function MainContent({ openGames }: { openGames: () => void }) {
           </PanelSectionRow>
         )}
       </PanelSection>
-      <OpenGamesButton onOpen={openGames} description="Limit a game before it starts: no restart needed." />
+      {(game.own || hadProfile) && (
+        <PanelSection>
+          <PanelSectionRow>
+            <ButtonItem
+              layout="below"
+              description={game.own && !game.enabled ? "Off. This game's profile is kept." : undefined}
+              onClick={async () => {
+                if (!game.own) return;
+                askDelete("Delete game profile?", await deleteTextFor(app.appid, app.name), async () => {
+                  // a change of the slider still on its way must not bring the profile back
+                  if (saveTimer.current) window.clearTimeout(saveTimer.current);
+                  const why = await deleteProfileOf(app.appid, app.name).catch((e) => String(e));
+                  if (why) toaster.toast({ title: "Decky Mango Limiter", body: why });
+                  setGameState(await getGame(app.appid, app.name));
+                });
+              }}
+            >
+              {game.own ? "Delete game profile" : "Profile deleted"}
+            </ButtonItem>
+          </PanelSectionRow>
+        </PanelSection>
+      )}
+
+      <OpenGamesButton onOpen={openGames} description="Limit a game before it starts, or delete its profile." />
       <MangoFlatpakSection />
       <AntiCheatReset />
-      <RemoveEverywhere />
+      <DeleteEverywhere onDone={async () => setGameState(await getGame(app.appid, app.name))} />
     </>
   );
 }
