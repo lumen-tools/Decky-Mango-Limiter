@@ -7,7 +7,7 @@ import { ButtonItem, DropdownItem } from "./menufocus";
 import { callable, definePlugin, toaster } from "@decky/api";
 import { useEffect, useRef, useState } from "react";
 import { MdSpeed } from "react-icons/md";
-import { GamesPage, ListedGame, OpenGamesButton } from "./games";
+import { GamesPage, ListedGame, OpenGamesButton, useGameCount } from "./games";
 import { MangoFlatpakSection } from "./flatpak";
 
 // ---------------------------------------------------------------------------------------------
@@ -1248,10 +1248,12 @@ function AntiCheatReset() {
 function RemoveEverywhere() {
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
-  const [count, setCount] = useState(0);
+  const [ids, setIds] = useState<string[]>([]);
+  const count = ids.length; // uninstalled games too: the button cleans them up as well
+  const gameCount = useGameCount(ids, installedGames);
   useEffect(() => {
     // games where the Mango Limiter is on alone (not those Smooth Frames or Decky LS limit)
-    attachedGames(true).then((g) => setCount(Object.keys(g).length)).catch(() => {});
+    attachedGames(true).then((g) => setIds(Object.keys(g))).catch(() => {});
   }, []);
   return (
     <PanelSection>
@@ -1281,16 +1283,17 @@ function RemoveEverywhere() {
               title: "Decky Mango Limiter",
               body: failed ? `Removed, except from ${failed} game(s).` : "Removed from every game's launch options.",
             });
-            setCount(Object.keys(await attachedGames(true)).length);
+            setIds(Object.keys(await attachedGames(true)));
             working.current = false;
             setBusy(false);
           }}
         >
-          {busy ? "Removing…" : count === 0 ? "No game has the limiter" : `Remove from all games (${count})`}
+          {busy ? "Removing…" : count === 0 ? "No game has the limiter" : `Remove from all games${gameCount?.installed ? ` (${gameCount.installed})` : ""}`}
         </ButtonItem>
       </PanelSectionRow>
       <PanelSectionRow>
-        <Note>Before uninstalling the plugin: takes the limiter out of every game's launch options again.</Note>
+        <Note>Before uninstalling the plugin: takes the limiter out of every game's launch options again
+          {gameCount?.missing ? `, also of ${gameCount.missing} that ${gameCount.missing === 1 ? "is" : "are"} not installed` : ""}.</Note>
       </PanelSectionRow>
     </PanelSection>
   );
