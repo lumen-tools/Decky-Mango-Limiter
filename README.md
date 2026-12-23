@@ -9,6 +9,12 @@ Simple like Steam's Performance menu: in a running game, **Limit frame rate**, t
 method. Each game is on or off by itself and keeps its own frame rate and method. Changes apply while
 the game runs.
 
+<p align="center">
+  <img src="docs/images/screenshot.png" width="320" alt="Decky Mango Limiter in the Quick Access Menu">
+  <br>
+  <sub>The plugin's own interface, rendered outside of Steam with example values.</sub>
+</p>
+
 ## How it works
 
 The plugin adds one part to a game's launch options when you turn the limit on for it:
