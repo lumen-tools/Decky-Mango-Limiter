@@ -15,6 +15,20 @@ the game runs.
   <sub>The plugin's own interface, rendered outside of Steam with example values.</sub>
 </p>
 
+## Install
+
+**Type:** Decky plugin, for SteamOS devices only (Steam Deck, Legion Go S, Steam Machine …). It is not in the Decky Plugin Store, and there is no Windows or Mac version.
+
+1. Install [Decky Loader](https://github.com/SteamDeckHomebrew/decky-loader) if you do not have it yet.
+2. Open the Quick Access Menu (**…** button) → Decky (plug icon) → **gear icon** → **General** and turn on **Developer mode**.
+3. Download `Decky-Mango-Limiter-<version>.zip` from the [latest release](https://github.com/lumen-tools/Decky-Mango-Limiter/releases/latest), for example in desktop mode. Do not unzip it.
+4. Back in Decky's settings, open **Developer** → **Install Plugin from ZIP File** and choose the file.
+5. Start a game, open the plugin and turn on **Limit frame rate**. The first time, the game needs one restart.
+
+**Update:** install the new version the same way, over the old one. Your settings are kept.
+
+**Uninstall:** press **Remove from all games** in the plugin first (see [Uninstalling](#uninstalling)), then Decky → gear icon → **Plugins** → **⋯** next to Decky Mango Limiter → **Uninstall**.
+
 ## How it works
 
 The plugin adds one part to a game's launch options when you turn the limit on for it:
