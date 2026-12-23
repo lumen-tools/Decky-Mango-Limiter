@@ -44,18 +44,19 @@ join is shown as such.
 
 ## Turn off other limiters
 
-Steam's own frame limit counts against this one. With **Set Steam's refresh rate** on (the default),
-the plugin does it for you while a game is limited: it turns on **Disable Frame Limit** in Steam's
-Performance menu and sets the refresh rate equal to your frame rate if the screen can run at it, else the
+Steam's own frame limit counts against this one. While a game is limited, the plugin turns it off for you: it
+turns on **Disable Frame Limit** in Steam's Performance menu. With **Set Steam's refresh rate** on (the
+default), it also sets the refresh rate equal to your frame rate if the screen can run at it, else the
 highest one your frame rate fits (e.g. 40 Hz for 40 FPS, 60 Hz for 30 FPS). It does this only in the game's own Steam profile: it turns on **Use per-game profile**
 for the game and waits until Steam has loaded that profile (a few seconds after the start), so Steam's
 global profile is never changed. It keeps them while the game is limited (turned on or changed in
 Steam, they are set again). When the game ends, Steam goes back to its global profile by itself; when
 the game runs without the limit, Steam's own frame limit is turned back on in its profile, at the
-screen's highest rate. External displays are left alone; there, and with the switch off, the plugin names the rates
-that fit. The frame rate slider only offers frame rates that fit the screen's refresh rates, like
-Steam's (on the LCD Deck no 31-39 FPS). With VRR on in Steam (external displays that support it) any
-frame rate is allowed and only Steam's frame limit is turned off. Turn off the game's own limit as well.
+screen's highest rate. External displays are left alone (unless VRR is on, see below); there the plugin names the rates
+that fit. With **Set Steam's refresh rate** off, Steam's frame limit still stays off, only the refresh rate is yours to set. The frame rate slider only offers frame rates that fit the screen's refresh rates, like
+Steam's (on the LCD Deck no 31-39 FPS). With VRR on in Steam, any
+frame rate is allowed: Steam's frame limit is turned off, a built-in screen stays at its highest refresh rate, and
+**Set Steam's refresh rate** is greyed out, as the screen follows the frame rate by itself. Turn off the game's own limit as well.
 
 ## Default profile and game profiles
 

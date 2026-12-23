@@ -1,6 +1,6 @@
 {
   "name": "decky-mango-limiter",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "description": "Frame rate limiter for SteamOS devices with MangoHud's own limiter (early or late): each game on or off with its own settings.",
   "type": "module",
   "scripts": {
